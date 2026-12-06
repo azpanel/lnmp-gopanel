@@ -367,17 +367,117 @@ a {
   outline-offset: 3px;
 }
 .panel-update-dialog {
+  --secondary: #eef0f2;
   max-height: min(80dvh, 680px);
   grid-template-rows: auto minmax(0, 1fr) auto;
 }
 .panel-update-changelog {
   min-height: 0;
+  min-width: 0;
   overflow-y: auto;
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-family: inherit;
   font-size: 14px;
   line-height: 1.7;
+}
+.panel-update-changelog :is(h1, h2, h3, h4, h5, h6) {
+  margin: 18px 0 8px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.panel-update-changelog h1 {
+  font-size: 20px;
+}
+.panel-update-changelog h2 {
+  font-size: 18px;
+}
+.panel-update-changelog :is(h3, h4, h5, h6) {
+  font-size: 15px;
+}
+.panel-update-changelog :is(p, ul, ol, pre, blockquote, table) {
+  margin: 10px 0;
+}
+.panel-update-changelog > :first-child {
+  margin-top: 0;
+}
+.panel-update-changelog > :last-child {
+  margin-bottom: 0;
+}
+.panel-update-changelog ul {
+  list-style: disc;
+  padding-left: 1.5em;
+}
+.panel-update-changelog ol {
+  list-style: decimal;
+  padding-left: 1.5em;
+}
+.panel-update-changelog li + li {
+  margin-top: 4px;
+}
+.panel-update-changelog li > :is(ul, ol) {
+  margin: 4px 0;
+}
+.panel-update-changelog a {
+  color: var(--primary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.panel-update-changelog code {
+  border-radius: 4px;
+  background: var(--secondary);
+  padding: 2px 4px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+.panel-update-changelog pre {
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--secondary);
+  padding: 12px;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+.panel-update-changelog pre code {
+  padding: 0;
+}
+.panel-update-changelog blockquote {
+  border-left: 3px solid var(--border);
+  padding-left: 12px;
+  color: var(--muted-foreground);
+}
+.panel-update-changelog table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+.panel-update-changelog :is(th, td) {
+  border: 1px solid var(--border);
+  padding: 6px 10px;
+  text-align: left;
+}
+.panel-update-changelog th {
+  background: var(--secondary);
+  font-weight: 600;
+}
+.panel-update-changelog .contains-task-list {
+  list-style: none;
+  padding-left: 0;
+}
+.panel-update-changelog input[type="checkbox"] {
+  margin-right: 6px;
+  accent-color: var(--primary);
+}
+.panel-update-changelog img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+}
+.panel-update-changelog hr {
+  margin: 16px 0;
+  border-top: 1px solid var(--border);
 }
 .sidebar-profile strong {
   font-size: 15px;

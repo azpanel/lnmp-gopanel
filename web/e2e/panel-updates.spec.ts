@@ -5,7 +5,12 @@ const release = {
   latest_version: "v0.1.30",
   has_update: true,
   changelog:
-    "## 更新日志\n\n修复面板问题\n<script>window.updateInjected = true</script>\n" +
+    "## 更新日志\n\n- **修复面板问题**\n- 使用 `--update`\n\n" +
+    "> 保留原有配置\n\n```bash\nlnmp-gopanel --version\n```\n\n" +
+    "| 架构 | 状态 |\n| --- | --- |\n| amd64 | 支持 |\n\n" +
+    "[完整变更](https://github.com/azpanel/lnmp-gopanel/compare/v0.1.29...v0.1.30)\n\n" +
+    "[危险链接](javascript:alert%281%29)\n\n" +
+    "<script>window.updateInjected = true</script>\n\n" +
     "更多更新内容\n".repeat(70),
   release_url: "https://github.com/azpanel/lnmp-gopanel/releases/tag/v0.1.30",
 };
@@ -80,17 +85,33 @@ test("login update notice survives refresh, dismisses for the session, and prese
   const dialog = page.getByRole("dialog", { name: "新版本更新日志" });
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText("当前版本 v0.1.29 / 最新版本 v0.1.30");
-  await expect(dialog.locator("pre")).toContainText(
-    "<script>window.updateInjected = true</script>",
+  await expect(
+    dialog.getByRole("heading", { name: "更新日志", exact: true }),
+  ).toBeVisible();
+  await expect(dialog.locator("strong")).toHaveText("修复面板问题");
+  await expect(dialog.locator("li code")).toHaveText("--update");
+  await expect(dialog.locator("pre code")).toHaveText(
+    "lnmp-gopanel --version\n",
   );
+  await expect(dialog.getByRole("cell", { name: "amd64" })).toHaveCount(1);
+  await expect(dialog.getByRole("link", { name: "完整变更" })).toHaveAttribute(
+    "target",
+    "_blank",
+  );
+  await expect(dialog.getByRole("link", { name: "危险链接" })).toHaveCount(0);
+  await expect(dialog.locator("script")).toHaveCount(0);
+  await expect(dialog).not.toContainText("window.updateInjected");
   expect(await page.evaluate(() => "updateInjected" in window)).toBe(false);
   await expect(
     dialog.getByRole("link", { name: "查看 GitHub Release" }),
   ).toHaveAttribute("href", release.release_url);
   expect(
     await dialog
-      .locator("pre")
+      .locator(".panel-update-changelog")
       .evaluate((node) => node.scrollHeight > node.clientHeight),
+  ).toBe(true);
+  expect(
+    await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth),
   ).toBe(true);
   await page.screenshot({ path: testInfo.outputPath("update-dialog.png") });
   await page.keyboard.press("Escape");

@@ -804,6 +804,8 @@ make build
 
 鼠标悬停或键盘聚焦侧栏用户头像（手机点击）可在带图标的提示中查看实际版本与构建时间。`make build` 和未指定版本的打包默认使用 `dev-<Git短提交号>`；`bash scripts/package.sh amd64 v0.1.0` 使用指定版本，并与包内 `VERSION` 保持一致。构建时间以 UTC 注入程序，页面固定显示北京时间（UTC+8）；可用 `VERSION`（Makefile）与 `BUILD_TIME`（格式 `YYYY-MM-DDTHH:MM:SSZ`）覆盖构建信息。CI 同一轮的两个架构共用构建时间。普通 `go run` 显示 `dev` 和未知构建时间。`GET /api/v1/build` 需要登录，返回 `version`、`built_at`。
 
+发现面板新版本时，点击头像上方提示可打开“新版本更新日志”。日志支持 Markdown 标题、列表、强调、链接、引用、代码块，以及 GitHub 风格的表格、任务列表和删除线；链接在新标签页打开，原始 HTML 和脚本不会执行。长日志在弹窗内滚动，仍可查看 GitHub Release 原文。
+
 </details>
 
 <details>

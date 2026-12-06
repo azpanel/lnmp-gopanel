@@ -63,6 +63,11 @@ import {
   useLocation,
 } from "react-router-dom";
 import { toast } from "sonner";
+const ReleaseNotes = lazy(() =>
+  import("@/components/release-notes").then((module) => ({
+    default: module.ReleaseNotes,
+  })),
+);
 const Dashboard = lazy(() =>
   import("@/pages/dashboard").then((module) => ({ default: module.Dashboard })),
 );
@@ -534,10 +539,18 @@ export default function Workspace({
               {panelRelease?.latest_version}
             </DialogDescription>
           </DialogHeader>
-          <pre className="panel-update-changelog">
-            {panelRelease?.changelog ||
-              "该版本暂未提供更新日志，请查看 GitHub Release 原文。"}
-          </pre>
+          <div className="panel-update-changelog">
+            {panelRelease?.changelog ? (
+              <Suspense fallback={<p role="status">正在加载更新日志…</p>}>
+                <ReleaseNotes
+                  content={panelRelease.changelog}
+                  sourceUrl={panelRelease.release_url}
+                />
+              </Suspense>
+            ) : (
+              <p>该版本暂未提供更新日志，请查看 GitHub Release 原文。</p>
+            )}
+          </div>
           <DialogFooter>
             {panelRelease && (
               <Button variant="outline" asChild>
