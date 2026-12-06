@@ -54,11 +54,28 @@ func TestRenewalDeploymentAndRecovery(t *testing.T) {
 	for _, scenario := range []string{"success", "issue", "check", "reload", "register", "external", "timeout"} {
 		t.Run(scenario, func(t *testing.T) {
 			p, item, original, oldCert, newCert := renewControllerFixture(t)
+			mapping := "map $http_upgrade $webssh_connection_upgrade { default upgrade; '' close; }\n"
+			original = mapping + original
+			if err := os.WriteFile(filepath.Join(p.store.Directory, item.Name), []byte(original), 0644); err != nil {
+				t.Fatal(err)
+			}
+			state, err := p.loadManaged(item.Name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state.Hash = configHash([]byte(original))
+			if err = p.saveManaged(state); err != nil {
+				t.Fatal(err)
+			}
 			active := false
 			restored := false
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			p.issue = func(_ context.Context, r vhosts.CreateRequest, _ string, emit func(string)) (string, string, error) {
+				view, err := p.store.Read(item.Name)
+				if err != nil || !strings.HasPrefix(view.Content, mapping) || !strings.Contains(view.Content, "location ^~ /.well-known/acme-challenge/") {
+					t.Fatal("challenge preparation changed the map or missed validation routing", view, err)
+				}
 				if r.SSL.Mode != "zerossl" || r.SSL.Email != item.Email {
 					t.Fatal("lost provider or email")
 				}
@@ -98,7 +115,7 @@ func TestRenewalDeploymentAndRecovery(t *testing.T) {
 				}
 				return "", nil
 			}
-			err := p.renew(ctx, "renew-test-123", item, "/trusted/nginx", func(vhosts.CreateEvent) {}, func() error {
+			err = p.renew(ctx, "renew-test-123", item, "/trusted/nginx", func(vhosts.CreateEvent) {}, func() error {
 				if scenario == "register" {
 					return errors.New("cron write failed")
 				}
@@ -107,7 +124,7 @@ func TestRenewalDeploymentAndRecovery(t *testing.T) {
 			}, func() error { restored = true; active = false; return nil })
 			view, _ := p.store.Read(item.Name)
 			if scenario == "success" {
-				if err != nil || !active || !strings.Contains(view.Content, newCert) {
+				if err != nil || !active || !strings.Contains(view.Content, newCert) || !strings.HasPrefix(view.Content, mapping) {
 					t.Fatal(view, err)
 				}
 				state, e := p.loadManaged(item.Name)

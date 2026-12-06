@@ -41,6 +41,8 @@ func renewalFixture(t *testing.T) (Store, string) {
 }
 func TestRenewalPreservesConfigAndAuthentication(t *testing.T) {
 	s, original := renewalFixture(t)
+	mapping := "map $http_upgrade $connection_upgrade { default upgrade; '' close; }\n"
+	original = mapping + original
 	credential := authTestPath(s, "site.conf")
 	protected, err := s.AttachBasicAuth("site.conf", original, credential)
 	if err != nil {
@@ -58,7 +60,7 @@ func TestRenewalPreservesConfigAndAuthentication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, part := range []string{"# keep this comment", "root /home/wwwroot/custom;", "proxy_pass http://127.0.0.1:3000;", "ssl_certificate " + NginxQuote(newCert) + ";", "location / {\n        return 301 https://$host$request_uri;\n    }", "auth_basic off;", ChallengeDirectory} {
+	for _, part := range []string{mapping, "# keep this comment", "root /home/wwwroot/custom;", "proxy_pass http://127.0.0.1:3000;", "ssl_certificate " + NginxQuote(newCert) + ";", "location / {\n        return 301 https://$host$request_uri;\n    }", "auth_basic off;", ChallengeDirectory} {
 		if !strings.Contains(content, part) {
 			t.Fatalf("missing %q in %s", part, content)
 		}
@@ -141,6 +143,12 @@ func TestRenewalRejectsUnsupportedConfigurations(t *testing.T) {
 		name   string
 		change func(string) string
 	}{
+		{"top-level include", func(s string) string { return "include shared.conf;\n" + s }},
+		{"top-level certificate", func(s string) string { return "ssl_certificate /shared.pem;\n" + s }},
+		{"unknown block", func(s string) string { return "custom_module { value on; }\n" + s }},
+		{"map without block", func(s string) string { return "map $http_upgrade $connection_upgrade;\n" + s }},
+		{"map without destination", func(s string) string { return "map $http_upgrade { default upgrade; }\n" + s }},
+		{"nested map block", func(s string) string { return "map $http_upgrade $connection_upgrade { server { listen 80; } }\n" + s }},
 		{"wildcard", func(s string) string { return strings.ReplaceAll(s, "www.example.com", "*.example.com") }},
 		{"dynamic certificate", func(s string) string { return strings.Replace(s, "/old/key.pem", "/$host/key.pem", 1) }},
 		{"server rewrite", func(s string) string {
@@ -170,6 +178,72 @@ func TestRenewalRejectsUnsupportedConfigurations(t *testing.T) {
 	}
 	if _, err := s.PlanRenewal("site.conf", func(string) error { return nil }); err == nil {
 		t.Fatal("accepted disabled site")
+	}
+}
+
+func TestRenewalPreservesTopLevelMapsAndIgnoresDirectiveLikeKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name, newline string
+		position      int
+	}{
+		{"before servers", "\n", 0},
+		{"between servers with CRLF", "\r\n", 1},
+		{"after servers", "\n", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, original := renewalFixture(t)
+			original = strings.ReplaceAll(original, "\n", tc.newline)
+			if tc.newline == "\r\n" {
+				original = strings.Replace(original, "ssl_certificate ", "ssl_certificate\r\n    ", 1)
+				original = strings.Replace(original, "ssl_certificate_key ", "ssl_certificate_key\r\n    ", 1)
+			}
+			mapping := strings.Join([]string{
+				"# WebSocket connection mapping must remain byte-for-byte intact",
+				"map $http_upgrade $webssh_connection_upgrade {",
+				"    default upgrade;",
+				"    '' close;",
+				"    ssl_certificate /keep/map-certificate;",
+				"    ssl_certificate_key /keep/map-key;",
+				"    server_name unrelated.example;",
+				"    server literal;",
+				"}",
+				"",
+			}, tc.newline)
+			position := 0
+			switch tc.position {
+			case 1:
+				position = strings.Index(original, "server { listen 443")
+			case 2:
+				position = len(original)
+			}
+			original = original[:position] + mapping + original[position:]
+			put(t, filepath.Join(s.Directory, "site.conf"), original)
+			plan, err := s.PlanRenewal("site.conf", func(string) error { return nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(plan.Base, mapping) || strings.Join(plan.Domains, ",") != "example.com,www.example.com" || plan.CertPath != filepath.Join(s.Prefix, "cert.pem") {
+				t.Fatal("map entries changed or were interpreted as site directives", plan)
+			}
+			newCert := filepath.Join(s.Prefix, "renewed.pem")
+			certData, err := os.ReadFile(plan.CertPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			put(t, newCert, string(certData))
+			content, _, err := s.RenewalContent(plan, newCert, "/new/key.pem")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(content, mapping) || !strings.Contains(content, "ssl_certificate "+NginxQuote(newCert)+";") || !strings.Contains(content, "ssl_certificate_key \"/new/key.pem\";") {
+				t.Fatal("renewal changed map entries or missed the server certificate", content)
+			}
+			put(t, filepath.Join(s.Directory, "site.conf"), content)
+			again, err := s.PlanRenewal("site.conf", func(string) error { return nil })
+			if err != nil || again.Base != content {
+				t.Fatal("repeated renewal changed config containing a map", err)
+			}
+		})
 	}
 }
 
@@ -275,6 +349,8 @@ func TestRenewedConfigurationAcceptedByNginx(t *testing.T) {
 	for _, protected := range []bool{false, true} {
 		t.Run(fmt.Sprint(protected), func(t *testing.T) {
 			s, original := renewalFixture(t)
+			mapping := "map $http_upgrade $connection_upgrade { default upgrade; '' close; ssl_certificate /keep/map-certificate; ssl_certificate_key /keep/map-key; }\r\n"
+			original = mapping + original
 			if protected {
 				credential := authTestPath(s, "site.conf")
 				var err error
@@ -282,8 +358,8 @@ func TestRenewedConfigurationAcceptedByNginx(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				put(t, filepath.Join(s.Directory, "site.conf"), original)
 			}
+			put(t, filepath.Join(s.Directory, "site.conf"), original)
 			plan, err := s.PlanRenewal("site.conf", func(string) error { return nil })
 			if err != nil {
 				t.Fatal(err)
@@ -291,6 +367,9 @@ func TestRenewedConfigurationAcceptedByNginx(t *testing.T) {
 			content, base, err := s.RenewalContent(plan, plan.CertPath, filepath.Join(s.Prefix, "key.pem"))
 			if err != nil {
 				t.Fatal(err)
+			}
+			if !strings.HasPrefix(content, mapping) {
+				t.Fatal("renewal changed map entries", content)
 			}
 			if conflict, err := s.InspectAuthDirectives(context.Background(), base, false, func(string) (string, error) { return "", nil }); err != nil || conflict != "" {
 				t.Fatal("renewal broke authentication management", conflict, err)

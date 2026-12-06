@@ -73,10 +73,23 @@ func (s Store) PlanRenewal(name string, trust func(string) error) (RenewalPlan, 
 	}
 	var servers []AuthDirective
 	for _, n := range nodes {
-		if n.Name != "server" {
+		switch n.Name {
+		case "server":
+			servers = append(servers, n)
+		case "map":
+			// Map entries are data, not server directives. Preserve the entire
+			// block, including keys named ssl_certificate or server_name.
+			if n.Open < 0 || len(n.Args) != 2 {
+				return p, errors.New("map 顶层指令格式无效，无法安全续签")
+			}
+			for _, entry := range n.Children {
+				if entry.Open >= 0 {
+					return p, errors.New("map 包含嵌套配置块，无法安全续签")
+				}
+			}
+		default:
 			return p, errors.New("配置包含非 server 顶层指令，无法安全续签")
 		}
-		servers = append(servers, n)
 	}
 	if len(servers) == 0 {
 		return p, errors.New("未找到 server 配置")
@@ -312,6 +325,9 @@ func (s Store) RenewalContent(p RenewalPlan, cert, key string) (string, string, 
 		}
 		var edits []configEdit
 		for _, server := range nodes {
+			if server.Name != "server" {
+				continue
+			}
 			for _, n := range server.Children {
 				if n.Name == "ssl_certificate" {
 					edits = append(edits, configEdit{n.Start, n.End, "ssl_certificate " + NginxQuote(cert) + ";"})
