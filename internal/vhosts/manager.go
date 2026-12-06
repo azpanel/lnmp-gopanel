@@ -7,6 +7,11 @@ import (
 	"time"
 )
 
+const (
+	snapshotTTL          = 24 * time.Hour
+	refreshRetryInterval = time.Minute
+)
+
 type Backend interface {
 	ListVhosts(context.Context) ([]Site, error)
 	VhostUsage(context.Context, func(Usage)) error
@@ -29,6 +34,8 @@ type Manager struct {
 	actions         sync.Mutex
 	ctx             context.Context
 	backend         Backend
+	now             func() time.Time
+	retryAt         time.Time
 	snapshot        Snapshot
 	revision        uint64
 	catalogRevision uint64
@@ -41,9 +48,25 @@ type Manager struct {
 }
 
 func NewManager(ctx context.Context, b Backend) *Manager {
-	return &Manager{ctx: ctx, backend: b, snapshot: Snapshot{Status: "idle", Sites: []Site{}, Usage: map[string]Usage{}}, changes: map[string]change{}}
+	return &Manager{ctx: ctx, backend: b, now: time.Now, snapshot: Snapshot{Status: "idle", Sites: []Site{}, Usage: map[string]Usage{}}, changes: map[string]change{}}
 }
 func (m *Manager) Latest() Snapshot { m.mu.RLock(); defer m.mu.RUnlock(); return m.snapshot }
+
+// EnsureFresh starts an expired or missing snapshot in the background. Readers
+// share one scan, and failed scans wait before another automatic attempt.
+func (m *Manager) EnsureFresh() Snapshot {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.now()
+	if !m.retryAt.IsZero() {
+		if now.Before(m.retryAt) {
+			return m.snapshot
+		}
+	} else if m.snapshot.UpdatedAt != nil && now.Sub(*m.snapshot.UpdatedAt) < snapshotTTL {
+		return m.snapshot
+	}
+	return m.startRefreshLocked()
+}
 
 // Invalidate refreshes metadata without waiting for a potentially long disk
 // usage scan. Older catalog responses cannot remove a newly created site.
@@ -90,6 +113,10 @@ func (m *Manager) Invalidate() {
 func (m *Manager) Refresh() Snapshot {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.startRefreshLocked()
+}
+
+func (m *Manager) startRefreshLocked() Snapshot {
 	if m.snapshot.Status == "loading" || m.snapshot.Status == "scanning" {
 		return m.snapshot
 	}
@@ -107,6 +134,7 @@ func (m *Manager) refresh(revision uint64) {
 		m.mu.Lock()
 		m.snapshot.Status = "failed"
 		m.snapshot.Error = e.Error()
+		m.retryAt = m.now().Add(refreshRetryInterval)
 		m.mu.Unlock()
 		return
 	}
@@ -124,12 +152,13 @@ func (m *Manager) refresh(revision uint64) {
 		m.snapshot.Sites = sites
 		m.metadataAt = time.Now()
 	}
-	m.snapshot.Usage = map[string]Usage{}
 	m.snapshot.Status = "scanning"
 	m.mu.Unlock()
+	collected := map[string]Usage{}
 	e = m.backend.VhostUsage(ctx, func(u Usage) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
+		collected[u.Path] = u
 		next := make(map[string]Usage, len(m.snapshot.Usage)+1)
 		for k, v := range m.snapshot.Usage {
 			next[k] = v
@@ -139,12 +168,17 @@ func (m *Manager) refresh(revision uint64) {
 	})
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	now := time.Now()
-	m.snapshot.UpdatedAt = &now
-	m.snapshot.Status = "ready"
 	if e != nil {
+		m.snapshot.Status = "failed"
 		m.snapshot.Error = e.Error()
+		m.retryAt = m.now().Add(refreshRetryInterval)
+		return
 	}
+	now := m.now()
+	m.snapshot.UpdatedAt = &now
+	m.snapshot.Usage = collected
+	m.snapshot.Status = "ready"
+	m.retryAt = time.Time{}
 }
 
 // Count only reads metadata; sidebar counters must not start directory usage scans.

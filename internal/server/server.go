@@ -213,7 +213,7 @@ func (s *Server) Handler() http.Handler {
 			fail(c, 503, "站点管理未配置")
 			return
 		}
-		c.JSON(200, s.Vhosts.Latest())
+		c.JSON(200, s.Vhosts.EnsureFresh())
 	})
 	s.registerVhostCreation(private)
 	s.registerVhostBasicAuth(private)

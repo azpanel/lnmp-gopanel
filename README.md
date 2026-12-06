@@ -434,11 +434,13 @@ Nginx 默认勾选 VTS、GeoIP2、FancyIndex 和 Substitutions Filter，支持�
 
 配置解析支持注释、引号、多行指令及静态 include（相对于 Nginx conf 目录，设有深度与读取上限）。动态 root 或证书路径显示无法静态计算，不执行变量或脚本。SSL 信息来自已配置的本地 PEM 叶证书，时间状态不代表证书链信任、域名匹配或在线吊销校验；证书信息解析不读取 `ssl_certificate_key` 指向的私钥文件。无显式 root 的反向代理显示无本地目录。
 
-目录占用在站点元数据加载后异步计算，使用 `du -s -x -B1` 的实际磁盘块大小。root 路径最后一级为 `public` 时统计其上一级目录；相同目录去重计算，符号链接部署目录先解析实际目标。单目录最多 45 秒，总任务最多 5 分钟，结果只保留内存。站点配置和证书可通过“刷新站点”重新读取。
+目录占用在站点元数据加载后异步计算，使用 `du -s -x -B1` 的实际磁盘块大小。root 路径最后一级为 `public` 时统计其上一级目录；相同目录去重计算，符号链接部署目录先解析实际目标。单目录最多 45 秒，总任务最多 5 分钟。
+
+站点信息、证书和目录占用共享服务端内存缓存，从完整采集成功起有效 24 小时，服务重启后重新采集。页面打开或恢复可见时检查缓存，可见期间每 30 秒检查一次，无缓存或已过期时自动后台采集，采集期间每秒获取进度；页面隐藏或离开后停止定时检查，无人查看时不自动扫描。多个浏览器共用一次采集，“刷新站点”可忽略缓存立即更新。刷新期间保留已有数据并逐步更新结果，整体采集失败保留可用数据和上次成功时间，自动重试至少间隔 60 秒，手动刷新可立即重试。启停、创建和续签等操作仍即时更新相关信息，不延长完整缓存有效期；网站截图沿用按需更新机制。
 
 启停时只对普通配置文件原地重命名，保留原文件内容与权限；拒绝目录穿越、符号链接、同名文件冲突及覆盖目标。重命名后执行 `nginx -t`，通过才发出 `nginx -s reload`。检查失败恢复原文件名；重载失败恢复原文件名并尝试重新加载原配置，失败结果明确提示。所有面板触发的 Nginx 修改与站点启停共享进程间锁。
 
-相关接口：`GET /api/v1/vhosts`、`POST /api/v1/vhosts/refresh`（202，异步刷新）、`GET /api/v1/vhosts/config?name=example.conf`、`POST /api/v1/vhosts/toggle`（JSON `{"name":"example.conf","enabled":false}`）。全部需要登录，POST 需要 CSRF。特权操作仅开放固定参数 `vhosts list/config/format/usage/toggle`，文件名通过有界 JSON stdin 传递；辅助程序重新验证文件名与目录权限。升级时同步安装两个二进制和 sudoers 模板。
+相关接口：`GET /api/v1/vhosts`（返回缓存快照，无缓存或到期时异步刷新）、`POST /api/v1/vhosts/refresh`（202，强制异步刷新）、`GET /api/v1/vhosts/config?name=example.conf`、`POST /api/v1/vhosts/toggle`（JSON `{"name":"example.conf","enabled":false}`）。全部需要登录，POST 需要 CSRF。特权操作仅开放固定参数 `vhosts list/config/format/usage/toggle`，文件名通过有界 JSON stdin 传递；辅助程序重新验证文件名与目录权限。升级时同步安装两个二进制和 sudoers 模板。
 
 </details>
 

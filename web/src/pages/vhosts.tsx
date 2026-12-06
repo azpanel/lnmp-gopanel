@@ -1,11 +1,5 @@
 import { useSessionMutation } from "@/lib/use-session-mutation";
-import {
-  Fragment,
-  useEffect,
-  useRef,
-  useState,
-  type CSSProperties,
-} from "react";
+import { Fragment, useEffect, useState, type CSSProperties } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -409,8 +403,18 @@ function TableDirectory({
   );
 }
 export function Vhosts() {
-  const client = useQueryClient(),
-    autoStarted = useRef(false);
+  const client = useQueryClient();
+  const [visible, setVisible] = useState(
+    () => document.visibilityState !== "hidden",
+  );
+  useEffect(() => {
+    const updateVisibility = () =>
+      setVisible(document.visibilityState !== "hidden");
+    document.addEventListener("visibilitychange", updateVisibility);
+    updateVisibility();
+    return () =>
+      document.removeEventListener("visibilitychange", updateVisibility);
+  }, []);
   const [filter, setFilter] = useState("");
   const [selectedNames, setSelectedNames] = useState<string[]>([]);
   const [view, setView] = useState<"cards" | "table">("cards");
@@ -426,15 +430,20 @@ export function Vhosts() {
   const [selection, setSelection] = useState<Vhost | null>(null);
   const snapshot = useQuery({
     queryKey: ["vhosts"],
-    queryFn: () => api<VhostSnapshot>("/vhosts"),
+    queryFn: ({ signal }) => api<VhostSnapshot>("/vhosts", { signal }),
+    enabled: visible,
+    staleTime: 0,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: "always",
     refetchInterval: (query) =>
       query.state.data?.status === "loading" ||
       query.state.data?.status === "scanning"
         ? 1000
-        : false,
+        : 30_000,
   });
   const refresh = useSessionMutation({
     mutationFn: () => api<VhostSnapshot>("/vhosts/refresh", { method: "POST" }),
+    onMutate: () => client.cancelQueries({ queryKey: ["vhosts"] }),
     onSuccess: (data) => client.setQueryData(["vhosts"], data),
   });
   const configuration = useQuery({
@@ -479,12 +488,6 @@ export function Vhosts() {
     },
     onError: (error) => toast.error(error.message),
   });
-  useEffect(() => {
-    if (snapshot.data?.status === "idle" && !autoStarted.current) {
-      autoStarted.current = true;
-      refresh.mutate();
-    }
-  }, [snapshot.data?.status, refresh.mutate]);
   const data = snapshot.data;
   const all = data?.sites ?? [];
   useEffect(() => {
@@ -898,9 +901,8 @@ export function Vhosts() {
           配置后缀表示启停状态
         </span>
         <span>
-          {data?.updated_at
-            ? `${date(data.updated_at)} 更新`
-            : "目录占用与证书信息仅在内存中缓存"}
+          {data?.updated_at ? `${date(data.updated_at)} 更新 · ` : ""}
+          内存缓存 24 小时，到期自动刷新
         </span>
       </div>
       {screenshots.dialogs}
