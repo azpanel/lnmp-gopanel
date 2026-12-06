@@ -29,6 +29,9 @@ TARGETS = (
     "/etc/lnmp-gopanel/tls/panel.key",
     "/etc/cron.d/lnmp-gopanel-backups",
     "/usr/local/bin/lnmp-gopanel-password-check",
+    "/usr/local/libexec/lnmp-gopanel-install.sh",
+    "/etc/systemd/system/lnmp-gopanel-update.service",
+    "/etc/systemd/system/lnmp-gopanel-update.timer",
 )
 VHOST_COMMANDS = tuple(f"vhosts {action}" for action in ("list", "config", "format", "usage", "toggle", "options", "create", "ssl-renew-preview", "ssl-renew", "basic-auth-get", "basic-auth-set", "basic-auth-disable"))
 LNMP_INSTALL_COMMANDS = tuple(f"lnmp-install {action}" for action in ("inspect", "prepare", "start", "read"))
@@ -64,6 +67,21 @@ def write(root, name, content, mode=0o644):
 
 SYSTEMCTL = """#!/bin/bash
 printf '%s\\n' "$*" >> /run/systemctl.log
+if [[ "$*" == *lnmp-gopanel-update* ]]; then
+  case "$1" in
+    is-enabled) [[ -f /run/update.enabled ]]; exit ;;
+    enable)
+      [[ ! -f /run/fail-auto-update ]] || exit 1
+      touch /run/update.enabled /run/update.active; exit ;;
+    disable) [[ ! -f /run/fail-auto-update ]] || exit 1; rm -f /run/update.enabled /run/update.active; exit ;;
+    stop) rm -f /run/update.active; exit ;;
+    show)
+      unit="$2"
+      if [[ -f "/etc/systemd/system/$unit" ]]; then printf 'loaded\\n'; else printf 'not-found\\n'; fi
+      exit ;;
+    *) exit 1 ;;
+  esac
+fi
 case "$1" in
   enable) if [[ "$*" == "enable --now vnstat.service" ]]; then [[ ! -f /run/fail-vnstat-service ]]; exit; fi; touch /run/panel.enabled ;;
   is-active) if [[ -f /run/panel.active ]]; then exit 0; else exit 3; fi ;;
@@ -143,6 +161,7 @@ fi
 printf '{"status":"unavailable","message":"Docker not installed"}\\n'
 """
 PANEL = """#!/bin/bash
+if [[ "$1" == --version ]]; then printf 'v0.1.0\\n'; exit 0; fi
 if [[ "$1" == metrics && "$2" == configure ]]; then
   if [[ "$3" == --help ]]; then
     printf 'Usage of metrics configure:\\n  -config string\\n' >&2
@@ -234,6 +253,38 @@ fi
 """
 
 
+class InstallerVersionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        script = (PROJECT / "install.sh").read_text()
+        cls.functions = script.split("# Compare SemVer", 1)[1].split("installed_panel_version()", 1)[0]
+        cls.functions = "# Compare SemVer" + cls.functions
+
+    def test_semver_ordering_and_overflow(self):
+        cases = [
+            ("v0.1.9", "v0.1.10", -1), ("v0.9.99", "v0.10.0", -1),
+            ("v1.0.0", "v0.99.99", 1), ("v1.2.3", "1.2.3", 0),
+            ("v1.2.3+build.2", "v1.2.3", 0), ("v1.2.3-rc.1", "v1.2.3", -1),
+            ("v1.2.4-rc.1", "v1.2.3", 1), ("v1.0.0-alpha", "v1.0.0-alpha.1", -1),
+            ("v1.0.0-alpha.1", "v1.0.0-alpha.beta", -1), ("v1.0.0-beta.2", "v1.0.0-beta.11", -1),
+            ("v1.0.0-beta.11", "v1.0.0-rc.1", -1), ("v1.0.0-rc.1", "v1.0.0-rc.1", 0),
+            ("v99999999999999999999.0.0", "v100000000000000000000.0.0", -1),
+        ]
+        for current, target, expected in cases:
+            with self.subTest(current=current, target=target):
+                code = self.functions + '\nvalid_panel_version "$1" && valid_panel_version "$2" || exit 1\ncompare_panel_versions "$1" "$2"\nprintf "%s" "$comparison"'
+                result = subprocess.run(["bash", "-Eeuo", "pipefail", "-c", code, "test", current, target],
+                                        capture_output=True, text=True, check=True)
+                self.assertEqual(int(result.stdout), expected)
+
+    def test_invalid_versions_are_not_compared(self):
+        for value in ("dev", "dev-abc123", "v01.2.3", "v1.2.3-01", "v1.2.3-a..1", "v1.2", "v1.2.3\nextra", "v1.2.3/"):
+            with self.subTest(value=value):
+                result = subprocess.run(["bash", "-c", self.functions + '\nvalid_panel_version "$1"', "test", value],
+                                        capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+
+
 class InstallerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -274,6 +325,11 @@ while (($#)); do
 done
 printf '%s\\n' "$url" >> /run/downloads.log
 [[ ! -f /run/fail-download ]] || exit 22
+if [[ "$url" == https://github.com/azpanel/lnmp-gopanel/releases/latest ]]; then
+  if [[ -f /run/latest-url ]]; then cat /run/latest-url
+  else printf 'https://github.com/azpanel/lnmp-gopanel/releases/tag/v0.1.0'; fi
+  exit 0
+fi
 if [[ "$url" == https://keyserver.ubuntu.com/* ]]; then
   printf '%s\\n' 'test PPA signing key' > "$output"
   exit 0
@@ -319,7 +375,8 @@ printf '%s\\n' "$*" >> /run/apparmor.log
         self.archive = self.root / "tmp" / ASSET
         self.package()
 
-    def package(self, extra=None, omit=None, panel=PANEL):
+    def package(self, extra=None, omit=None, panel=PANEL, version="v0.1.0"):
+        panel = panel.replace("v0.1.0", version)
         files = {
             "bin/lnmp-gopanel": panel,
             "bin/lnmp-gopanel-control": HELPER,
@@ -327,7 +384,8 @@ printf '%s\\n' "$*" >> /run/apparmor.log
             "deploy/lnmp-gopanel.service": (PROJECT / "deploy/lnmp-gopanel.service").read_text(),
             "deploy/lnmp-gopanel.sudoers": (PROJECT / "deploy/lnmp-gopanel.sudoers").read_text(),
             "deploy/lnmp-gopanel-backups.cron": (PROJECT / "deploy/lnmp-gopanel-backups.cron").read_text(),
-            "VERSION": "v0.1.0\n",
+            "install.sh": (PROJECT / "install.sh").read_text(),
+            "VERSION": version + "\n",
         }
         if omit:
             del files[omit]
@@ -387,14 +445,15 @@ printf '%s\\n' "$*" >> /run/apparmor.log
         self.assertFalse((self.root / "run/downloads.log").exists())
         self.run_script(input_text="1\n1\ninstaller-test-password\nn\n", terminal=True)
         self.assertTrue((self.root / "etc/lnmp-gopanel/config.yaml").exists())
-        self.run_script(input_text="2\n", terminal=True)
-        self.assertIn("latest/download/", (self.root / "run/downloads.log").read_text())
+        self.run_script(input_text="2\nn\n", terminal=True)
+        self.assertIn("/releases/latest", (self.root / "run/downloads.log").read_text())
 
     def test_update_downloads_release_and_preserves_data(self):
         previous = self.old_installation(https=True)
         state = write(self.root, "/var/lib/lnmp-gopanel/screenshot-settings.json", "saved state", 0o600)
-        for options, suffix in (((), "latest/download"), (("--version", "v1.2.3"), "download/v1.2.3")):
+        for options, suffix, version in (((), "download/v0.1.0", "v0.1.0"), (("--version", "v1.2.3"), "download/v1.2.3", "v1.2.3")):
             with self.subTest(options=options):
+                self.package(version=version)
                 self.run_script("--update", *options)
                 for target in TARGETS[4:8]:
                     self.assertEqual((self.root / target.lstrip("/")).read_bytes(), previous[target])
@@ -402,6 +461,231 @@ printf '%s\\n' "$*" >> /run/apparmor.log
                 downloads = (self.root / "run/downloads.log").read_text().splitlines()
                 base = f"https://github.com/azpanel/lnmp-gopanel/releases/{suffix}/{ASSET}"
                 self.assertEqual(downloads[-2:], [base, base + ".sha256"])
+
+    def set_installed_version(self, version):
+        write(self.root, TARGETS[0], PANEL.replace("v0.1.0", version), 0o755)
+
+    def test_same_version_skips_assets_backups_files_and_restarts(self):
+        previous = self.old_installation(https=True)
+        self.set_installed_version("v0.1.0")
+        previous[TARGETS[0]] = (self.root / TARGETS[0].lstrip("/")).read_bytes()
+        result = self.run_script("--update")
+        self.assertIn("当前已是目标版本", result.stdout)
+        self.assert_previous_files(previous)
+        self.assertEqual((self.root / "run/downloads.log").read_text().splitlines(),
+                         ["https://github.com/azpanel/lnmp-gopanel/releases/latest"])
+        self.assertFalse((self.root / "var/backups/lnmp-gopanel").exists())
+        self.assert_no_panel_stop()
+        self.assertFalse((self.root / "run/helper.log").exists())
+
+    def test_downgrade_requires_force_and_force_reinstalls_identical_version(self):
+        self.old_installation(https=True)
+        for current in ("v0.2.0", "v0.1.0"):
+            with self.subTest(current=current):
+                self.set_installed_version(current)
+                if current == "v0.2.0":
+                    result = self.run_script("--update", success=False)
+                    self.assertIn("拒绝降级", result.stderr)
+                    self.assert_no_panel_stop()
+                result = self.run_script("--update", "--force")
+                self.assertIn("Installation complete", result.stdout)
+
+    def test_unknown_version_requires_confirmation_or_explicit_force(self):
+        self.old_installation(https=True)
+        legacy = PANEL.replace('if [[ "$1" == --version ]];', 'if [[ "$1" == --unsupported-version ]];')
+        for version in (None, "dev-123abc", "v01.2.3", "invalid"):
+            with self.subTest(version=version):
+                write(self.root, TARGETS[0], legacy if version is None else PANEL.replace("v0.1.0", version), 0o755)
+                before = (self.root / TARGETS[0].lstrip("/")).read_bytes()
+                result = self.run_script("--update", success=False)
+                self.assertIn("无终端更新需显式使用 --force", result.stderr)
+                result = self.run_script("--update", input_text="n\n", terminal=True)
+                self.assertIn("已取消更新", result.stdout)
+                self.assertEqual((self.root / TARGETS[0].lstrip("/")).read_bytes(), before)
+                self.assertFalse((self.root / "var/backups/lnmp-gopanel").exists())
+                self.assert_no_panel_stop()
+        result = self.run_script("--update", input_text="y\nn\n", terminal=True)
+        self.assertIn("Installation complete", result.stdout)
+        write(self.root, TARGETS[0], legacy, 0o755)
+        self.run_script("--update", "--force", "--auto-update", "keep")
+
+    def test_latest_url_and_package_version_must_match_target(self):
+        previous = self.old_installation(https=True)
+        for url in ("https://example.com/tag/v0.1.0", "https://github.com/azpanel/lnmp-gopanel/releases/tag/v0.1.0-rc.1",
+                    "https://github.com/azpanel/lnmp-gopanel/releases/tag/v01.2.3"):
+            write(self.root, "/run/latest-url", url)
+            self.run_script("--update", success=False)
+            self.assert_previous_files(previous)
+        (self.root / "run/latest-url").unlink()
+        result = self.run_script("--update", "--version", "v0.2.0", success=False)
+        self.assertIn("Package version does not match release tag", result.stderr)
+        self.assert_previous_files(previous)
+        self.assert_no_panel_stop()
+
+    def test_check_validates_same_version_without_installation_or_prompt(self):
+        previous = self.old_installation(https=True)
+        self.set_installed_version("v0.1.0")
+        previous[TARGETS[0]] = (self.root / TARGETS[0].lstrip("/")).read_bytes()
+        result = self.run_script("--update", "--check", "--auto-update", "enable", terminal=True)
+        self.assertIn("Validated package", result.stdout)
+        self.assertNotIn("是否启用", result.stderr)
+        self.assert_previous_files(previous)
+        self.assertFalse((self.root / "run/update.enabled").exists())
+        self.assert_no_panel_stop()
+        self.assertEqual(len((self.root / "run/downloads.log").read_text().splitlines()), 3)
+
+    def test_auto_update_prompt_defaults_off_and_same_version_can_enable(self):
+        self.run_installer("--password-stdin")
+        result = self.run_script("--update", input_text="\n", terminal=True)
+        self.assertIn("是否启用自动更新", result.stderr)
+        self.assertFalse((self.root / "run/update.enabled").exists())
+        result = self.run_script("--update", input_text="y\n", terminal=True)
+        self.assertIn("03:00", result.stdout)
+        self.assertTrue((self.root / "run/update.enabled").exists())
+        result = self.run_script("--update", terminal=True)
+        self.assertIn("自动更新已启用", result.stdout)
+        self.assertNotIn("是否启用", result.stderr)
+
+    def test_auto_update_noninteractive_configuration_is_independent(self):
+        self.run_installer("--password-stdin")
+        (self.root / "run/systemctl.log").write_text("")
+        self.run_script("--configure-auto-update", "--auto-update", "enable")
+        self.assertTrue((self.root / "run/update.enabled").exists())
+        self.run_script("--configure-auto-update", "--auto-update", "keep")
+        self.assertTrue((self.root / "run/update.enabled").exists())
+        self.run_script("--configure-auto-update", "--auto-update", "disable")
+        self.assertFalse((self.root / "run/update.enabled").exists())
+        self.assertFalse((self.root / "run/downloads.log").exists())
+        log = (self.root / "run/systemctl.log").read_text()
+        self.assertNotIn("restart lnmp-gopanel\n", log)
+        self.assertNotIn("stop lnmp-gopanel\n", log)
+        self.assertIn("enable --now lnmp-gopanel-update.timer", log)
+
+    def test_auto_update_no_start_and_keep_never_prompt_or_enable(self):
+        self.run_installer("--password-stdin")
+        for options in (("--no-start",), ("--auto-update", "keep"), ()):
+            result = self.run_script("--update", *options, terminal=bool(options))
+            self.assertNotIn("是否启用自动更新", result.stderr)
+            self.assertFalse((self.root / "run/update.enabled").exists())
+
+    def test_auto_update_failure_does_not_roll_back_successful_upgrade(self):
+        self.old_installation(https=True)
+        write(self.root, "/run/fail-auto-update", "")
+        result = self.run_script("--update", "--auto-update", "enable", success=False)
+        self.assertIn("面板已安装成功", result.stderr)
+        self.assertEqual((self.root / TARGETS[0].lstrip("/")).read_text(), PANEL)
+        self.assertFalse((self.root / "var/backups/lnmp-gopanel/pending").exists())
+        self.assertTrue((self.root / "run/panel.active").exists())
+
+    def test_timer_uses_guarded_noninteractive_update_and_newer_release_only(self):
+        self.run_installer("--password-stdin", "--auto-update", "enable")
+        timer = (self.root / TARGETS[12].lstrip("/")).read_text()
+        service = (self.root / TARGETS[11].lstrip("/")).read_text()
+        self.assertIn("OnCalendar=*-*-* 03:00:00", timer)
+        self.assertIn("Persistent=true", timer)
+        self.assertIn("User=root", service)
+        self.assertIn("StandardInput=null", service)
+        self.assertIn("--update --auto-update keep", service)
+        self.assertNotIn("--force", service)
+        command = ["chroot", str(self.root), "/bin/bash", TARGETS[10], "--update", "--auto-update", "keep"]
+        result = subprocess.run(command, input="", text=True, capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("当前已是目标版本", result.stdout)
+        self.package(version="v0.1.1")
+        write(self.root, "/run/latest-url", "https://github.com/azpanel/lnmp-gopanel/releases/tag/v0.1.1")
+        result = subprocess.run(command, input="", text=True, capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Installation complete", result.stdout)
+        self.assertTrue((self.root / "run/update.enabled").exists())
+        self.assertNotIn("是否", result.stderr)
+        self.assertEqual((self.root / TARGETS[0].lstrip("/")).read_text(), PANEL.replace("v0.1.0", "v0.1.1"))
+        write(self.root, "/run/fail-download", "")
+        before = (self.root / TARGETS[0].lstrip("/")).read_bytes()
+        result = subprocess.run(command, input="", text=True, capture_output=True, timeout=20)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((self.root / TARGETS[0].lstrip("/")).read_bytes(), before)
+        self.assertTrue((self.root / "run/update.enabled").exists())
+
+    def test_scheduled_update_rejects_unknown_versions_and_existing_lock(self):
+        self.run_installer("--password-stdin", "--auto-update", "enable")
+        self.set_installed_version("dev-unknown")
+        before = (self.root / TARGETS[0].lstrip("/")).read_bytes()
+        result = self.run_script("--update", "--auto-update", "keep", success=False)
+        self.assertIn("无终端更新需显式使用 --force", result.stderr)
+        self.assertEqual((self.root / TARGETS[0].lstrip("/")).read_bytes(), before)
+        log = self.root / "run/downloads.log"
+        log.unlink()
+        with (self.root / "run/lnmp-gopanel-install.lock").open("w") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.run_script("--update", "--auto-update", "keep", success=False)
+        self.assertFalse(log.exists())
+        self.assertEqual((self.root / TARGETS[0].lstrip("/")).read_bytes(), before)
+        self.assertTrue((self.root / "run/update.enabled").exists())
+
+    def test_auto_update_configuration_menu_can_disable_without_reinstalling(self):
+        self.run_installer("--password-stdin", "--auto-update", "enable")
+        result = self.run_script(input_text="6\ny\n", terminal=True)
+        self.assertIn("是否关闭自动更新", result.stderr)
+        self.assertFalse((self.root / "run/update.enabled").exists())
+        self.assertFalse((self.root / "run/downloads.log").exists())
+
+    def test_package_version_query_must_match_manifest_and_include_installer(self):
+        self.package(panel=PANEL.replace("v0.1.0", "v9.9.9"))
+        result = self.run_installer("--check", success=False)
+        self.assertIn("Package VERSION does not match the panel binary", result.stderr)
+        self.package(omit="install.sh")
+        result = self.run_installer("--check", success=False)
+        self.assertIn("Package is missing install.sh", result.stderr)
+        self.assertFalse((self.root / "run/systemctl.log").exists())
+
+    def test_uninstall_stops_auto_updates_and_removes_timer_state(self):
+        self.run_installer("--password-stdin", "--auto-update", "enable")
+        extra = ("/etc/systemd/system/lnmp-gopanel-update.service.d/override.conf",
+                 "/etc/systemd/system/lnmp-gopanel-update.timer.d/override.conf",
+                 "/var/lib/systemd/timers/stamp-lnmp-gopanel-update.timer")
+        for path in extra:
+            write(self.root, path, "managed update state")
+        self.run_script("--uninstall", "--yes")
+        for path in TARGETS[10:] + extra:
+            self.assertFalse((self.root / path.lstrip("/")).exists(), path)
+        self.assertFalse((self.root / "run/update.enabled").exists())
+        log = (self.root / "run/systemctl.log").read_text()
+        self.assertIn("disable --now lnmp-gopanel-update.timer", log)
+        self.assertIn("stop lnmp-gopanel-update.service", log)
+
+    def test_legacy_downgrade_disables_auto_update(self):
+        self.run_installer("--password-stdin", "--auto-update", "enable")
+        legacy = PANEL.replace('if [[ "$1" == --version ]];', 'if [[ "$1" == --unsupported-version ]];')
+        self.package(panel=legacy)
+        result = self.run_script("--update", "--force")
+        self.assertIn("已关闭自动更新", result.stdout)
+        self.assertFalse((self.root / "run/update.enabled").exists())
+        self.run_script("--configure-auto-update", "--auto-update", "enable", success=False)
+
+    def test_new_update_files_are_restored_after_interrupted_installation(self):
+        previous = self.old_installation(https=True)
+        for target in TARGETS[10:]:
+            with self.subTest(target=target):
+                self.arm_interruption(target)
+                self.assertEqual(self.run_installer(success=False).returncode, -9)
+                self.run_script("--recover")
+                self.assert_previous_files(previous)
+
+    def test_legacy_ten_file_transaction_preserves_unrecorded_update_files(self):
+        self.old_installation(https=True)
+        self.arm_interruption(TARGETS[0])
+        self.run_installer(success=False)
+        transaction = self.pending_transaction()
+        record = transaction / "transaction"
+        legacy = record.read_text().splitlines()[:13]
+        legacy[0] = "lnmp-gopanel-transaction-v3"
+        record.write_text("\n".join(legacy) + "\n")
+        for index in range(10, 13):
+            (transaction / str(index)).unlink()
+        files = [write(self.root, target, "unrecorded\n") for target in TARGETS[10:]]
+        self.run_script("--recover")
+        for path in files:
+            self.assertEqual(path.read_text(), "unrecorded\n")
 
     def test_update_requires_complete_installation(self):
         result = self.run_script("--update", success=False)
@@ -615,7 +899,7 @@ fi
         lock = self.root / "run/lnmp-gopanel-install.lock"
         with lock.open("w") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            for options in (("--install",), ("--update",), ("--recover",), ("--uninstall", "--yes"), ("--reset-password", "--password-stdin"), ("--configure-metrics",)):
+            for options in (("--install",), ("--update",), ("--recover",), ("--uninstall", "--yes"), ("--reset-password", "--password-stdin"), ("--configure-metrics",), ("--configure-auto-update",)):
                 with self.subTest(options=options):
                     result = self.run_script(*options, success=False)
                     self.assertIn("Another panel installation, update, recovery, uninstall, password reset or metrics setup", result.stderr)
@@ -680,6 +964,7 @@ exit 0
             else:
                 content = "previous:" + target + "\n"
             write(self.root, target, content, 0o640 if target.endswith("config.yaml") else 0o644)
+        write(self.root, TARGETS[0], "#!/bin/bash\nif [[ \"$1\" == --version ]]; then printf 'v0.0.0\\n'; exit 0; fi\nexit 64\n", 0o755)
         if https:
             write(self.root, "/etc/lnmp-gopanel/config.yaml", "username: previous-admin\npassword_hash: preserved-hash\ntls:\n  cert_file: /etc/lnmp-gopanel/tls/panel.crt\n  key_file: /etc/lnmp-gopanel/tls/panel.key\nlisten: 0.0.0.0:39481\n", 0o640)
         write(self.root, "/run/panel.active", "")
@@ -753,7 +1038,7 @@ exit 0
         self.assertTrue((self.root / "run/panel.active").exists())
         self.assertEqual((self.root / "run/metrics.log").read_text().count("metrics configure"), 1)
         (self.root / "run/fail-metrics").unlink()
-        result = self.run_script(input_text="2\n", terminal=True)
+        result = self.run_script(input_text="2\nn\n", terminal=True)
         self.assertNotIn("是否现在配置", result.stdout)
         self.assertEqual((self.root / "run/metrics.log").read_text().count("metrics configure"), 1)
 

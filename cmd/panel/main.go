@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/azpanel/lnmp-gopanel/internal/auth"
+	"github.com/azpanel/lnmp-gopanel/internal/buildinfo"
 	"github.com/azpanel/lnmp-gopanel/internal/components"
 	"github.com/azpanel/lnmp-gopanel/internal/config"
 	"github.com/azpanel/lnmp-gopanel/internal/control"
@@ -60,11 +61,16 @@ func run() error {
 		return configureHTTPS(os.Args[2:])
 	}
 	flags := flag.NewFlagSet("lnmp-gopanel", flag.ContinueOnError)
+	version := flags.Bool("version", false, "print the panel build version and exit")
 	path := flags.String("config", "/etc/lnmp-gopanel/config.yaml", "panel configuration")
 	servicesPath := flags.String("services", "/etc/lnmp-gopanel/services.yaml", "service configuration")
 	rootDev := flags.Bool("allow-root-for-development", false, "allow root only for local development")
 	if err := flags.Parse(os.Args[1:]); err != nil {
 		return err
+	}
+	if *version {
+		fmt.Println(buildinfo.Version)
+		return nil
 	}
 	if os.Geteuid() == 0 && !*rootDev {
 		return errors.New("run as a dedicated unprivileged user; for isolated local development only use --allow-root-for-development")

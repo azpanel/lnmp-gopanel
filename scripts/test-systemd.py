@@ -36,7 +36,10 @@ SUDOERS = Path("/etc/sudoers.d/lnmp-gopanel")
 TARGETS = [Path(PANEL), Path(HELPER), UNIT, SUDOERS, CONFIG,
            CONFIG.with_name("services.yaml"), CONFIG.parent / "tls/panel.crt",
            CONFIG.parent / "tls/panel.key", Path("/etc/cron.d/lnmp-gopanel-backups"),
-           Path("/usr/local/bin/lnmp-gopanel-password-check")]
+           Path("/usr/local/bin/lnmp-gopanel-password-check"),
+           Path("/usr/local/libexec/lnmp-gopanel-install.sh"),
+           Path("/etc/systemd/system/lnmp-gopanel-update.service"),
+           Path("/etc/systemd/system/lnmp-gopanel-update.timer")]
 
 
 def run(*args, success=True, **kwargs):

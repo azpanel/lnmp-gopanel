@@ -30,6 +30,9 @@ def main():
         binary = payload / "bin/lnmp-gopanel"
         checker = payload / "bin/lnmp-gopanel-password-check"
         assert checker.is_file() and os.access(checker, os.X_OK), "Missing password checker"
+        version = subprocess.run([str(binary), "--version"], cwd=root, capture_output=True, text=True,
+                                 check=True, timeout=15)
+        assert version.stdout.strip() == (payload / "VERSION").read_text().strip(), "Incorrect CLI version"
         trace = subprocess.run([str(binary), "--help"], cwd=root, capture_output=True, text=True,
                                env={**os.environ, "GODEBUG": "inittrace=1"}, timeout=15)
         assert "github.com/trustelem/zxcvbn" not in trace.stderr, "Panel still initializes password dictionaries"

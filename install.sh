@@ -18,6 +18,9 @@ password_stdin=false
 start_service=true
 check_only=false
 with_screenshots=false
+force_update=false
+auto_update=keep
+auto_update_option=false
 tls_mode=""
 certificate_dir=""
 tls_changed=false
@@ -44,6 +47,9 @@ targets=(
   /etc/lnmp-gopanel/tls/panel.key
   /etc/cron.d/lnmp-gopanel-backups
   /usr/local/bin/lnmp-gopanel-password-check
+  /usr/local/libexec/lnmp-gopanel-install.sh
+  /etc/systemd/system/lnmp-gopanel-update.service
+  /etc/systemd/system/lnmp-gopanel-update.timer
 )
 
 usage() {
@@ -55,6 +61,9 @@ Usage: sudo bash install.sh [options]
   --recover              Recover an interrupted installation offline, without upgrading
   --reset-password       Reset administrator password and clear TOTP/recovery codes
   --configure-metrics    Interactively configure local service monitoring
+  --configure-auto-update Configure automatic panel updates without reinstalling
+  --auto-update MODE     enable, disable or keep (default: keep)
+  --force                Reinstall/downgrade with --update; allow an unknown local version
   --uninstall            Completely remove the panel, configuration, data and backups
   --yes                  Confirm --uninstall without prompting
   --version TAG          Install a release tag such as v0.1.0 (default: latest)
@@ -78,12 +87,15 @@ Monitoring setup requires a terminal and a matching panel binary. Fresh interact
 installs optionally offer it; updates and --no-start never configure LNMP automatically.
 Install/update also installs missing vnstat 2.x and enables its service, including
 with --no-start. Failures are reported without blocking panel installation.
+Updates skip identical versions and reject downgrades unless --force is given.
+Automatic updates are opt-in: daily at 03:00 server local time, with missed runs
+caught up after boot. Updates install newer stable releases and restart the panel.
 EOF
 }
 die() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 need_value() { [[ $# -ge 2 && -n "$2" ]] || die "$1 requires a value"; }
 set_action() {
-  [[ -z "$action" || "$action" == "$1" ]] || die "Choose only one of --install, --update, --recover, --uninstall, --reset-password and --configure-metrics"
+  [[ -z "$action" || "$action" == "$1" ]] || die "Choose only one management action"
   action="$1"
 }
 while (($#)); do
@@ -94,6 +106,9 @@ while (($#)); do
     --uninstall) set_action uninstall; shift; continue ;;
     --reset-password) set_action reset-password; shift; continue ;;
     --configure-metrics) set_action configure-metrics; shift; continue ;;
+    --configure-auto-update) set_action configure-auto-update; shift; continue ;;
+    --auto-update) need_value "$@"; auto_update="$2"; auto_update_option=true; shift 2; continue ;;
+    --force) force_update=true; install_options=true; reset_incompatible=true; shift; continue ;;
     --yes) auto_confirm=true; shift; continue ;;
     --version) need_value "$@"; release_version="$2"; shift 2 ;;
     --archive) need_value "$@"; archive_path="$2"; shift 2 ;;
@@ -113,26 +128,35 @@ while (($#)); do
 done
 if "$show_menu"; then
   [[ -t 0 ]] || die "Use --install, --update, --reset-password --password-stdin or --uninstall --yes without a terminal; --configure-metrics requires a terminal"
-  printf 'LNMP GoPanel 管理\n  1) 安装面板\n  2) 从 GitHub Release 更新\n  3) 完全卸载\n  4) 重置管理员密码（同时清除二步验证）\n  5) 配置服务监控指标\n  0) 退出\n'
+  printf 'LNMP GoPanel 管理\n  1) 安装面板\n  2) 从 GitHub Release 更新\n  3) 完全卸载\n  4) 重置管理员密码（同时清除二步验证）\n  5) 配置服务监控指标\n  6) 配置自动更新\n  0) 退出\n'
   while true; do
-    read -r -p '请选择 [0/1/2/3/4/5]：' choice || die "Menu cancelled"
+    read -r -p '请选择 [0/1/2/3/4/5/6]：' choice || die "Menu cancelled"
     case "$choice" in
       1) action=install; break ;;
       2) action=update; break ;;
       3) action=uninstall; break ;;
       4) action=reset-password; break ;;
       5) action=configure-metrics; break ;;
+      6) action=configure-auto-update; break ;;
       0) exit 0 ;;
-      *) printf '请输入 0、1、2、3、4 或 5。\n' ;;
+      *) printf '请输入 0、1、2、3、4、5 或 6。\n' ;;
     esac
   done
 fi
 action="${action:-install}"
+[[ "$auto_update" == enable || "$auto_update" == disable || "$auto_update" == keep ]] || die "--auto-update must be enable, disable or keep"
+if "$auto_update_option"; then
+  case "$action" in install|update|configure-auto-update) ;; *) die "--auto-update requires --install, --update or --configure-auto-update" ;; esac
+fi
+if "$force_update"; then [[ "$action" == update ]] || die "--force requires --update"; fi
 if [[ "$action" == recover ]]; then
   ! "$install_options" || die "--recover cannot be combined with installation options"
   ! "$auto_confirm" || die "--yes is only valid with --uninstall"
 elif [[ "$action" == configure-metrics ]]; then
   ! "$install_options" || die "--configure-metrics cannot be combined with installation options"
+  ! "$auto_confirm" || die "--yes is only valid with --uninstall"
+elif [[ "$action" == configure-auto-update ]]; then
+  ! "$install_options" || die "--configure-auto-update only accepts --auto-update"
   ! "$auto_confirm" || die "--yes is only valid with --uninstall"
 elif [[ "$action" == reset-password ]]; then
   ! "$reset_incompatible" || die "--reset-password only accepts --password-stdin"
@@ -150,7 +174,7 @@ case "$(uname -m)" in
   aarch64|arm64) target_arch=arm64 ;;
   *) die "Only amd64 and arm64 are supported" ;;
 esac
-[[ "$release_version" == latest || "$release_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9.-]+)?$ ]] || die "Invalid release tag"
+[[ "$release_version" == latest || "$release_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9.-]+)?(\+[a-zA-Z0-9.-]+)?$ ]] || die "Invalid release tag"
 [[ -n "$admin_username" && ${#admin_username} -le 128 ]] || die "Invalid administrator name"
 [[ -z "$tls_mode" || "$tls_mode" == self-signed || "$tls_mode" == existing ]] || die "--tls-mode must be self-signed or existing"
 if [[ -n "$certificate_dir" ]]; then
@@ -242,7 +266,7 @@ load_transaction() {
   record_target_count=$((${#record[@]} - 3))
   [[ ${#status_lines[@]} == 1 ]] || return 1
   case "${record[0]:-}:$record_target_count" in
-    lnmp-gopanel-transaction-v1:8|lnmp-gopanel-transaction-v2:9|lnmp-gopanel-transaction-v3:10) ;;
+    lnmp-gopanel-transaction-v1:8|lnmp-gopanel-transaction-v2:9|lnmp-gopanel-transaction-v3:10|lnmp-gopanel-transaction-v4:13) ;;
     *) return 1 ;;
   esac
   case "${status_lines[0]}" in pending|committed|rolled-back) transaction_status="${status_lines[0]}" ;; *) return 1 ;; esac
@@ -486,7 +510,7 @@ prepare_transaction() {
   backup_dir="$backup_root/$transaction_id"
   install -d -o root -g root -m 0700 "$backup_root" || return 1
   mkdir -m 0700 -- "$backup_dir" || return 1
-  printf -v record 'lnmp-gopanel-transaction-v3\n%s\n%s' "$was_active" "$was_enabled"
+  printf -v record 'lnmp-gopanel-transaction-v4\n%s\n%s' "$was_active" "$was_enabled"
   for index in "${!targets[@]}"; do
     destination="${targets[$index]}"
     check_safe_parents "$destination" || return 1
@@ -524,7 +548,7 @@ if ! "$check_only"; then
 fi
 
 uninstall_panel() {
-  local destination parent load_state confirmation backup_units backup_unit
+  local destination parent load_state auto_load_state confirmation backup_units backup_unit
   local -a removals=(
     /usr/local/bin/lnmp-gopanel
     /usr/local/bin/lnmp-gopanel-password-check
@@ -537,6 +561,12 @@ uninstall_panel() {
     /var/backups/lnmp-gopanel
     /etc/cron.d/lnmp-gopanel-backups
     /var/lib/lnmp-gopanel-backups
+    /usr/local/libexec/lnmp-gopanel-install.sh
+    /etc/systemd/system/lnmp-gopanel-update.service
+    /etc/systemd/system/lnmp-gopanel-update.timer
+    /etc/systemd/system/lnmp-gopanel-update.service.d
+    /etc/systemd/system/lnmp-gopanel-update.timer.d
+    /var/lib/systemd/timers/stamp-lnmp-gopanel-update.timer
   )
   for program in rm getent id userdel groupdel; do
     command -v "$program" >/dev/null || die "Missing command: $program"
@@ -567,6 +597,18 @@ uninstall_panel() {
   load_state="$(systemctl show lnmp-gopanel --property=LoadState --value)" || die "Cannot determine panel service state"
   if [[ "$load_state" != not-found ]]; then
     check_panel_cgroup_safety lnmp-gopanel.service || die "卸载已中止，未删除面板文件"
+  fi
+  for destination in lnmp-gopanel-update.timer lnmp-gopanel-update.service; do
+    auto_load_state="$(systemctl show "$destination" --property=LoadState --value)" || die "Cannot determine automatic update state"
+    if [[ "$auto_load_state" != not-found ]]; then
+      if [[ "$destination" == *.timer ]]; then
+        systemctl disable --now "$destination" || die "Cannot stop automatic updates; no panel files were removed"
+      else
+        systemctl stop "$destination" || die "Cannot stop automatic updates; no panel files were removed"
+      fi
+    fi
+  done
+  if [[ "$load_state" != not-found ]]; then
     systemctl stop lnmp-gopanel || die "Cannot stop panel; no panel files were removed"
     systemctl disable lnmp-gopanel || die "Cannot disable panel; no panel files were removed"
   fi
@@ -909,6 +951,119 @@ install_screenshot_dependencies() {
   DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends chromium chromium-sandbox fonts-noto-cjk ca-certificates
   configure_chromium_apparmor
 }
+# Compare SemVer decimal strings without shell integer overflow. Build metadata
+# does not affect ordering; numeric prerelease identifiers sort before text.
+valid_panel_version() {
+  local value="${1#v}" identifier
+  [[ ${#value} -le 128 && "$value" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]] || return 1
+  value="${value%%+*}"
+  if [[ "$value" == *-* ]]; then
+    local -a identifiers=()
+    IFS=. read -r -a identifiers <<< "${value#*-}"
+    for identifier in "${identifiers[@]}"; do
+      [[ ! "$identifier" =~ ^[0-9]+$ || "$identifier" == 0 || "$identifier" != 0* ]] || return 1
+    done
+  fi
+}
+compare_decimal() {
+  comparison=0
+  if ((${#1} < ${#2})); then comparison=-1
+  elif ((${#1} > ${#2})); then comparison=1
+  elif [[ "$1" < "$2" ]]; then comparison=-1
+  elif [[ "$1" > "$2" ]]; then comparison=1
+  fi
+}
+compare_panel_versions() {
+  local a="${1#v}" b="${2#v}" i pa="" pb="" LC_ALL=C
+  local -a ac=() bc=() ap=() bp=()
+  a="${a%%+*}"; b="${b%%+*}"
+  IFS=. read -r -a ac <<< "${a%%-*}"
+  IFS=. read -r -a bc <<< "${b%%-*}"
+  for i in 0 1 2; do
+    compare_decimal "${ac[$i]}" "${bc[$i]}"
+    if ((comparison != 0)); then return; fi
+  done
+  [[ "$a" != *-* ]] || pa="${a#*-}"
+  [[ "$b" != *-* ]] || pb="${b#*-}"
+  if [[ -z "$pa" && -z "$pb" ]]; then return
+  elif [[ -z "$pa" ]]; then comparison=1; return
+  elif [[ -z "$pb" ]]; then comparison=-1; return
+  fi
+  IFS=. read -r -a ap <<< "$pa"
+  IFS=. read -r -a bp <<< "$pb"
+  for ((i=0; i<${#ap[@]} && i<${#bp[@]}; i++)); do
+    if [[ "${ap[$i]}" =~ ^[0-9]+$ && "${bp[$i]}" =~ ^[0-9]+$ ]]; then
+      compare_decimal "${ap[$i]}" "${bp[$i]}"
+    elif [[ "${ap[$i]}" =~ ^[0-9]+$ ]]; then comparison=-1
+    elif [[ "${bp[$i]}" =~ ^[0-9]+$ ]]; then comparison=1
+    elif [[ "${ap[$i]}" < "${bp[$i]}" ]]; then comparison=-1
+    elif [[ "${ap[$i]}" > "${bp[$i]}" ]]; then comparison=1
+    else comparison=0
+    fi
+    if ((comparison != 0)); then return; fi
+  done
+  compare_decimal "${#ap[@]}" "${#bp[@]}"
+}
+installed_panel_version() {
+  local binary=/usr/local/bin/lnmp-gopanel metadata uid mode
+  check_safe_parents "$binary" || return 1
+  [[ -f "$binary" && -x "$binary" && ! -L "$binary" ]] || return 1
+  metadata="$(stat -c '%u %a' -- "$binary")" || return 1
+  read -r uid mode <<< "$metadata"
+  [[ "$uid" == 0 ]] && (( (8#$mode & 0022) == 0 )) || return 1
+  installed_version="$("$binary" --version 2>/dev/null)" || return 1
+  valid_panel_version "$installed_version"
+}
+configure_auto_update() {
+  local mode="$auto_update" answer enabled=false path
+  if systemctl is-enabled --quiet lnmp-gopanel-update.timer >/dev/null 2>&1; then enabled=true; fi
+  if [[ "$mode" == keep ]]; then
+    if "$enabled"; then
+      printf '自动更新已启用：每天服务器本地时间 03:00 检查并安装新正式版，重启面板；开机后补执行错过的任务。\n'
+      [[ "$action" == configure-auto-update ]] || return 0
+      if [[ -t 0 ]] && ! "$auto_update_option"; then
+        if read -r -p '是否关闭自动更新？[y/N]：' answer; then
+          case "$answer" in y|Y|yes|YES) mode=disable ;; *) return 0 ;; esac
+        else return 0
+        fi
+      else return 0
+      fi
+    else
+      printf '自动更新未启用。\n'
+      if [[ -t 0 ]] && ! "$auto_update_option" && "$start_service"; then
+        if read -r -p '是否启用自动更新？每天服务器本地时间 03:00 安装新正式版并重启面板，开机后补执行错过的任务。[y/N]：' answer; then
+          case "$answer" in y|Y|yes|YES) mode=enable ;; *) return 0 ;; esac
+        else return 0
+        fi
+      else return 0
+      fi
+    fi
+  fi
+  if [[ "$mode" == disable ]]; then
+    if [[ -e /etc/systemd/system/lnmp-gopanel-update.timer || "$enabled" == true ]]; then
+      systemctl disable --now lnmp-gopanel-update.timer || return 1
+    fi
+    printf '自动更新已关闭。\n'
+    return 0
+  fi
+  installed_panel_version || { printf '当前面板无法查询正式版本，请先升级再启用自动更新。\n' >&2; return 1; }
+  [[ "${installed_version%%+*}" != *-* ]] || { printf '开发版或预发布版不能启用自动更新。\n' >&2; return 1; }
+  for path in /usr/local/libexec/lnmp-gopanel-install.sh /etc/systemd/system/lnmp-gopanel-update.service /etc/systemd/system/lnmp-gopanel-update.timer; do
+    check_safe_parents "$path" || return 1
+    [[ -f "$path" && ! -L "$path" ]] || { printf '自动更新文件缺失，请重新安装新版面板。\n' >&2; return 1; }
+    local metadata uid mode_bits
+    metadata="$(stat -c '%u %a' -- "$path")" || return 1
+    read -r uid mode_bits <<< "$metadata"
+    [[ "$uid" == 0 ]] && (( (8#$mode_bits & 0022) == 0 )) || return 1
+  done
+  systemctl daemon-reload && systemctl enable --now lnmp-gopanel-update.timer || return 1
+  printf '自动更新已启用：每天服务器本地时间 03:00 检查并安装新正式版，重启面板；开机后补执行错过的任务。\n'
+}
+if [[ "$action" == configure-auto-update ]]; then
+  configure_auto_update || die '自动更新配置未完成，未修改面板安装；可运行 --configure-auto-update 重试'
+  exit 0
+fi
+
 cleanup() {
   local status=$?
   set +e
@@ -939,9 +1094,39 @@ else
   command -v curl >/dev/null || die "Missing command: curl"
   release_url="https://github.com/$repository/releases"
   if [[ "$release_version" == latest ]]; then
-    release_url+="/latest/download"
-  else
-    release_url+="/download/$release_version"
+    latest_url="$(curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSLI --retry 3 --connect-timeout 15 --max-time 60 -o /dev/null -w '%{url_effective}' "$release_url/latest")" || die "Cannot resolve the latest release"
+    [[ "$latest_url" == "https://github.com/$repository/releases/tag/"* ]] || die "Unexpected latest release URL"
+    release_version="${latest_url#"https://github.com/$repository/releases/tag/"}"
+    if ! valid_panel_version "$release_version" || [[ "$release_version" == *[-+]* ]]; then
+      die "Latest release is not a stable version"
+    fi
+  fi
+  valid_panel_version "$release_version" || die "Invalid release version"
+  release_url+="/download/$release_version"
+  if [[ "$action" == update ]] && ! "$check_only"; then
+    if installed_panel_version; then
+      printf '当前版本：%s → 目标版本：%s\n' "$installed_version" "$release_version"
+      compare_panel_versions "$installed_version" "$release_version"
+      if ! "$force_update"; then
+        if ((comparison == 0)); then
+          printf '当前已是目标版本，跳过下载、备份和重启；如需重装请使用 --force。\n'
+          installation_complete=true
+          configure_auto_update || die '自动更新配置未完成；可运行 --configure-auto-update 重试'
+          exit 0
+        elif ((comparison > 0)); then
+          die '目标版本低于当前版本，已拒绝降级；如需降级请显式使用 --force'
+        fi
+      fi
+    else
+      printf '当前版本：未知（旧版或开发版无法查询） → 目标版本：%s\n' "$release_version"
+      if ! "$force_update"; then
+        [[ -t 0 ]] || die '无法识别当前版本；无终端更新需显式使用 --force，自动更新不会强制安装'
+        if read -r -p '无法比较本机版本，是否继续本次迁移升级？[y/N]：' migration_choice; then
+          case "$migration_choice" in y|Y|yes|YES) ;; *) printf '已取消更新。\n'; exit 0 ;; esac
+        else printf '\n已取消更新。\n'; exit 0
+        fi
+      fi
+    fi
   fi
   printf 'Downloading %s (%s)...\n' "$release_version" "$target_arch"
   curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --connect-timeout 15 --max-time 300 "$release_url/$asset" -o "$work_dir/$asset"
@@ -971,7 +1156,18 @@ chmod 0755 "$payload/bin/lnmp-gopanel"
 init_help="$("$payload/bin/lnmp-gopanel" init --help 2>&1 || true)"
 [[ "$init_help" == *'-tls-dir '* && "$init_help" == *'-certificate-dir '* ]] || \
   die "Package $(cat "$payload/VERSION") does not support HTTPS initialization and is incompatible with this installer. Use a newer Release, or build a package from the same source and install with --archive (see README). Updating install.sh alone does not update the panel binary."
-printf 'Validated package: %s (%s)\n' "$(cat "$payload/VERSION")" "$target_arch"
+package_version="$(cat "$payload/VERSION")"
+if [[ -z "$archive_path" ]]; then
+  [[ "$package_version" == "$release_version" ]] || die "Package version does not match release tag $release_version"
+fi
+payload_has_version=false
+if binary_version="$("$payload/bin/lnmp-gopanel" --version 2>/dev/null)"; then
+  [[ "$binary_version" == "$package_version" ]] || die "Package VERSION does not match the panel binary"
+  payload_has_version=true
+  [[ -f "$payload/install.sh" ]] || die "Package is missing install.sh"
+  bash -n "$payload/install.sh" || die "Invalid packaged installer"
+fi
+printf 'Validated package: %s (%s)\n' "$package_version" "$target_arch"
 if "$check_only"; then installation_complete=true; exit 0; fi
 
 for program in systemctl visudo getent groupadd useradd flock; do
@@ -1019,6 +1215,42 @@ fi
 [[ "$(id -u lnmp-panel)" != 0 ]] || die "The panel account must not be root"
 install_vnstat_dependencies
 if "$with_screenshots"; then install_screenshot_dependencies; fi
+if "$payload_has_version"; then
+  # Keep future scheduled runs on the installer shipped with the installed
+  # release, rather than retaining the original bootstrap script indefinitely.
+  cp -- "$payload/install.sh" "$work_dir/lnmp-gopanel-install.sh"
+else
+  [[ -f "${BASH_SOURCE[0]}" && ! -L "${BASH_SOURCE[0]}" ]] || die "Installer must be run from a regular script file"
+  cp -- "${BASH_SOURCE[0]}" "$work_dir/lnmp-gopanel-install.sh"
+fi
+cat > "$work_dir/lnmp-gopanel-update.service" <<'EOF'
+[Unit]
+Description=Check and update LNMP GoPanel
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/bin/bash /usr/local/libexec/lnmp-gopanel-install.sh --update --auto-update keep
+TimeoutStartSec=30min
+UMask=0077
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+EOF
+cat > "$work_dir/lnmp-gopanel-update.timer" <<'EOF'
+[Unit]
+Description=Daily LNMP GoPanel updates at 03:00 local time
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+Persistent=true
+Unit=lnmp-gopanel-update.service
+
+[Install]
+WantedBy=timers.target
+EOF
 if systemctl is-active --quiet lnmp-gopanel >/dev/null 2>&1; then was_active=true; fi
 if systemctl is-enabled --quiet lnmp-gopanel >/dev/null 2>&1; then was_enabled=true; fi
 prepare_transaction || die "Cannot persist installation transaction; no panel files were replaced"
@@ -1033,6 +1265,9 @@ atomic_install "$payload/bin/lnmp-gopanel-control" /usr/local/libexec/lnmp-gopan
 atomic_install "$payload/deploy/lnmp-gopanel.service" /etc/systemd/system/lnmp-gopanel.service 0644
 atomic_install "$payload/deploy/lnmp-gopanel.sudoers" /etc/sudoers.d/lnmp-gopanel 0440
 atomic_install "$payload/deploy/lnmp-gopanel-backups.cron" /etc/cron.d/lnmp-gopanel-backups 0644
+atomic_install "$work_dir/lnmp-gopanel-install.sh" /usr/local/libexec/lnmp-gopanel-install.sh 0700
+atomic_install "$work_dir/lnmp-gopanel-update.service" /etc/systemd/system/lnmp-gopanel-update.service 0644
+atomic_install "$work_dir/lnmp-gopanel-update.timer" /etc/systemd/system/lnmp-gopanel-update.timer 0644
 if "$tls_changed"; then
   install -d -o root -g lnmp-panel -m 0750 /etc/lnmp-gopanel/tls
   atomic_install "$work_dir/config/tls/panel.crt" /etc/lnmp-gopanel/tls/panel.crt 0640 lnmp-panel
@@ -1117,4 +1352,14 @@ if "$fresh_install" && "$start_service" && [[ -t 0 ]]; then
   else
     printf '\n已跳过服务监控配置。\n'
   fi
+fi
+
+if ! "$payload_has_version" || ! valid_panel_version "$package_version" || [[ "${package_version%%+*}" == *-* ]]; then
+  if systemctl is-enabled --quiet lnmp-gopanel-update.timer >/dev/null 2>&1; then
+    systemctl disable --now lnmp-gopanel-update.timer || die '面板已安装，但旧版/开发版的自动更新关闭失败'
+    printf '目标面板不支持正式版本查询，已关闭自动更新。\n'
+  fi
+  [[ "$auto_update" != enable ]] || die '面板已安装，但目标版本不支持自动更新；请先升级新版面板'
+elif [[ "$action" == update || "$auto_update_option" == true ]]; then
+  configure_auto_update || die '面板已安装成功，自动更新配置未完成；可运行 --configure-auto-update 重试'
 fi

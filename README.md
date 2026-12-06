@@ -80,7 +80,9 @@ sudo bash lnmp-gopanel-install.sh --uninstall          # 确认后删除面板�
 安装脚本还依赖 `tar`、`gzip`、`sudo`（含 `visudo`）和常见系统工具；运行时无需 OpenSSL，网站 Basic Auth 的哈希生成另需可信的 `/usr/bin/openssl`。
 
 - `--install` 安装面板，已有安装会覆盖升级；`--update` 要求已有完整安装，并从 GitHub Release 下载。
-- `--version TAG` 指定 Release 标签，`--username NAME` 设置首次安装的用户名。
+- `--version TAG` 指定 Release 标签，`--username NAME` 设置首次安装的用户名。`lnmp-gopanel --version` 可离线查询已安装程序版本。
+- `--update` 比较当前与目标版本，同版本跳过安装包下载、备份和重启，默认拒绝降级；`--update --force` 可显式重装、降级或允许未知本机版本。
+- `--auto-update enable|disable|keep` 控制自动更新，默认 `keep` 保留现状；`--configure-auto-update` 可单独配置，无需重装。
 - `--check` 只下载并验证安装包，不安装系统依赖、不修改面板，也不恢复待处理事务。
 - `--archive FILE` 使用本地安装包，默认同时读取 `FILE.sha256`；可用 `--checksum-file FILE` 指定校验文件。适用于离线安装和当前源码打包部署。
 - `--no-start` 安装后不启用或重启面板。检查后执行 `sudo systemctl enable --now lnmp-gopanel`；已有运行实例升级后需执行 `sudo systemctl restart lnmp-gopanel`。
@@ -127,9 +129,26 @@ Ubuntu 24.04 及更新版本若启用了 AppArmor 用户命名空间限制，脚
 
 在菜单选择更新或执行 `sudo bash lnmp-gopanel-install.sh --update` 即可从 GitHub Release 升级；带安装参数再次执行也可覆盖升级。已有 HTTPS 配置、端口、证书、管理员密码和 `services.yaml` 会保留。旧版 HTTP 安装升级时会询问证书来源、迁移为随机端口的 HTTPS，并保留管理员凭据及服务配置；原 HTTP 端口不再使用，需调整安全组或反向代理。升级只重启面板服务，不重启 Nginx、PHP、数据库、Redis 或 Docker；已有面板会话需重新登录。替换前的文件保存在 `/var/backups/lnmp-gopanel/`，替换或启动失败时自动恢复旧文件，包含原配置及证书。
 
+更新前先显示“当前版本 → 目标版本”，并将 `latest` 解析为具体正式版标签，安装包和校验文件都按该标签下载；包内版本与目标标签不一致时拒绝安装。v0.1.31 等旧二进制没有版本查询能力，首次使用新版脚本时会提示版本未知，并在终端确认后迁移；无终端需显式添加 `--force`。开发版或无法识别的版本同样处理。`--check` 始终下载验证，不应用同版本跳过逻辑。
+
+手动更新成功或同版本跳过后，终端会询问是否启用自动更新，默认拒绝；已启用时仅显示状态并保留设置。无终端、`--no-start`、`--check` 和定时任务不会主动询问或开启；非交互启停需显式传入 `--auto-update enable` 或 `disable`，`--check` 不应用这些配置。
+
+启用后，独立 root systemd 任务每天按**服务器本地时间 03:00**检查最新正式版，仅安装更高版本并重启面板，保留原有凭据和服务配置。错过的任务在开机后补执行；无法识别本机版本、下载失败或另有安装任务占锁时退出，等待下次执行。自动任务从不使用 `--force`。降级到不支持版本查询的旧版，或安装开发版/预发布版时关闭自动更新。受管安装脚本跟随目标安装包更新；安装成功后配置自动更新失败会单独报错，不回滚已完成的面板升级。
+
+```bash
+# 单独交互配置，或显式启停（无需下载/重装）
+sudo bash lnmp-gopanel-install.sh --configure-auto-update
+sudo bash lnmp-gopanel-install.sh --configure-auto-update --auto-update enable
+sudo bash lnmp-gopanel-install.sh --configure-auto-update --auto-update disable
+
+# 查看执行计划及日志
+systemctl list-timers lnmp-gopanel-update.timer
+journalctl -u lnmp-gopanel-update.service
+```
+
 旧版本通过 init 启动的业务进程可能仍在面板控制组内，直接重启面板会带停它们。请从上方 Release 下载地址获取新版 `lnmp-gopanel-install.sh`：安装或升级会在替换文件前检查实际控制组及其子组，发现遗留的 Nginx、PHP-FPM、MySQL/MariaDB、Redis 进程时中止并列出 PID；无法可靠检查时也中止。此检查包含 `--no-start`，因为失败回滚同样可能停止面板。实际重启前、恢复停止前，以及脚本的卸载、密码重置和监控配置入口也会检查。独立 systemd 单元或 scope 中的服务、面板自己的截图浏览器不会被误报。被阻止时不要直接重启面板；先在维护窗口通过独立 systemd 单元或 scope 重新托管相关服务，确认进程已离开面板控制组后再重试；仅 reload 不会迁移已有进程。检查不会自动迁移或重启业务服务，升级期间也应避免并发执行旧版服务启停操作。
 
-升级备份同时保存版本化事务记录：十个受管文件（含备份调度 Cron 入口及密码强度校验程序）原先是否存在、内容摘要、权限和所有者，以及面板原先的运行和启用状态。备份和待恢复标记持久化后才开始替换，全部安装检查通过后才提交；事务标记位于 `/var/backups/lnmp-gopanel/pending`。如果升级因强杀、断电等原因中断，下次运行安装或更新命令会在联网和检查安装包之前先恢复旧文件及原服务状态，成功后继续本次安装。恢复过程再次中断也可以重复执行。服务器启动本身不会自动恢复；`--no-start` 只控制本次正常安装，恢复仍按中断事务记录中的原服务状态执行。
+升级备份同时保存版本化事务记录：十三个受管文件（含备份调度 Cron 入口、密码强度校验程序、受管安装脚本及自动更新 service/timer）原先是否存在、内容摘要、权限和所有者，以及面板原先的运行和启用状态。备份和待恢复标记持久化后才开始替换，全部安装检查通过后才提交；事务标记位于 `/var/backups/lnmp-gopanel/pending`。如果升级因强杀、断电等原因中断，下次运行安装或更新命令会在联网和检查安装包之前先恢复旧文件及原服务状态，成功后继续本次安装。恢复过程再次中断也可以重复执行。服务器启动本身不会自动恢复；`--no-start` 只控制本次正常安装，恢复仍按中断事务记录中的原服务状态执行。
 
 仅恢复、不联网或继续升级时运行：
 
@@ -137,7 +156,7 @@ Ubuntu 24.04 及更新版本若启用了 AppArmor 用户命名空间限制，脚
 sudo bash lnmp-gopanel-install.sh --recover
 ```
 
-没有待恢复事务时该命令直接成功退出，不依赖安装包、curl 或 sudo。`--recover` 不接受安装参数，也不能与其他操作或 `--yes` 合用。存在待恢复事务时，卸载、密码重置和监控配置会停止并提示先恢复；`--check` 和 `--help` 不执行恢复。恢复仅限该事务记录中的受管文件与面板服务；兼容旧版八文件、九文件事务，不回退账号、系统依赖或 `/var/lib/lnmp-gopanel` 中的可变数据。旧安装器留下的、没有新事务记录的历史备份不会被自动识别为待恢复事务。
+没有待恢复事务时该命令直接成功退出，不依赖安装包、curl 或 sudo。`--recover` 不接受安装参数，也不能与其他操作或 `--yes` 合用。存在待恢复事务时，卸载、密码重置、监控配置和自动更新配置会停止并提示先恢复；`--check` 和 `--help` 不执行恢复。恢复仅限该事务记录中的受管文件与面板服务；兼容旧版八文件、九文件、十文件事务，不回退账号、系统依赖或 `/var/lib/lnmp-gopanel` 中的可变数据。旧安装器留下的、没有新事务记录的历史备份不会被自动识别为待恢复事务。
 
 恢复前先验证记录、备份摘要和路径安全性；备份缺失或损坏时不会把它当作“原文件不存在”而删除目标。文件恢复不完整时不会启动面板。恢复失败会以非零状态退出，分别报告文件、服务和事务清理结果，保留备份及可重试的事务状态，并尽力将诊断保存到对应备份目录的 `recovery-report.txt`。修复磁盘空间、权限或服务配置后再次运行 `--recover`；同时可运行 `systemctl status lnmp-gopanel`、`journalctl -u lnmp-gopanel` 排查。不要删除待恢复标记来绕过失败。若升级已提交但标记清理失败，下次只完成事务清理，不会回滚已提交的新版本。
 
