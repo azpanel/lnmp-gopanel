@@ -16,7 +16,9 @@ export function ReleaseNotes({
         const safe = defaultUrlTransform(url);
         if (!safe) return undefined;
         try {
-          return defaultUrlTransform(new URL(safe, sourceUrl).href) || undefined;
+          return (
+            defaultUrlTransform(new URL(safe, sourceUrl).href) || undefined
+          );
         } catch {
           return undefined;
         }
