@@ -46,7 +46,11 @@ func (h Helper) Run(ctx context.Context, name, action string) (Result, error) {
 	if !config.ValidName(name) || !config.ValidAction(action) {
 		return Result{}, ErrUnsupported
 	}
-	out, err := RunCommand(ctx, "/usr/bin/sudo", "-n", h.Path, name, action)
+	return runServiceCommand(ctx, exec.CommandContext(ctx, "/usr/bin/sudo", "-n", h.Path, name, action))
+}
+
+func runServiceCommand(ctx context.Context, cmd *exec.Cmd) (Result, error) {
+	out, _, err := runCommandOutput(ctx, cmd)
 	var r Result
 	if json.Unmarshal([]byte(out), &r) != nil {
 		return Result{}, fmt.Errorf("服务辅助程序不可用，请检查安装与 sudoers 配置")
@@ -221,4 +225,17 @@ func RunCommand(ctx context.Context, program string, args ...string) (string, er
 		return strings.TrimSpace(string(b.data)), ctx.Err()
 	}
 	return strings.TrimSpace(string(b.data)), err
+}
+
+// JSON helper responses must not include diagnostics emitted by sudo on stderr.
+func runCommandOutput(ctx context.Context, cmd *exec.Cmd) (string, string, error) {
+	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin", "LANG=C", "LC_ALL=C"}
+	stdout, stderr := &limitedBuffer{}, &limitedBuffer{}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	configureProcess(cmd)
+	err := cmd.Run()
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	return strings.TrimSpace(string(stdout.data)), strings.TrimSpace(string(stderr.data)), err
 }

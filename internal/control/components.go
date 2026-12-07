@@ -230,7 +230,11 @@ func ComponentSnapshot(ctx context.Context) components.Snapshot {
 	return components.Snapshot{Status: status, Items: items}
 }
 func (h Helper) Components(ctx context.Context) (components.Snapshot, error) {
-	output, err := RunCommand(ctx, "/usr/bin/sudo", "-n", h.Path, "components", "snapshot")
+	return runComponentsCommand(ctx, exec.CommandContext(ctx, "/usr/bin/sudo", "-n", h.Path, "components", "snapshot"))
+}
+
+func runComponentsCommand(ctx context.Context, cmd *exec.Cmd) (components.Snapshot, error) {
+	output, _, err := runCommandOutput(ctx, cmd)
 	if err != nil {
 		return components.Snapshot{}, fmt.Errorf("组件查询辅助程序不可用，请检查安装与 components snapshot 的 sudoers 权限")
 	}

@@ -2,12 +2,52 @@ package control
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+
+	"github.com/azpanel/lnmp-gopanel/internal/components"
 )
+
+func TestComponentHelperResponseWithStderr(t *testing.T) {
+	snapshot := components.Snapshot{Status: "ready"}
+	for _, name := range components.Names() {
+		snapshot.Items = append(snapshot.Items, components.Item{Name: name, Status: "missing"})
+	}
+	encoded, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, stdout, stderr, wantError string
+		exitCode                        int
+	}{
+		{name: "valid snapshot with sudo warning", stdout: string(encoded), stderr: sudoHostnameWarning},
+		{name: "nonzero with valid JSON", stdout: string(encoded), stderr: sudoHostnameWarning, exitCode: 1, wantError: "组件查询辅助程序不可用"},
+		{name: "invalid stdout", stdout: "invalid JSON", stderr: sudoHostnameWarning, wantError: "组件辅助程序返回无效数据"},
+		{name: "JSON only on stderr", stderr: string(encoded), wantError: "组件辅助程序返回无效数据"},
+		{name: "invalid snapshot", stdout: `{"status":"ready","items":[]}`, stderr: sudoHostnameWarning, wantError: "组件辅助程序返回无效数据"},
+		{name: "sudo denied", stderr: "sudo: a password is required", exitCode: 1, wantError: "组件查询辅助程序不可用"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			result, err := runComponentsCommand(ctx, helperResponseCommand(ctx, tc.stdout, tc.stderr, tc.exitCode))
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("result=%+v err=%v, want %q", result, err, tc.wantError)
+				}
+				return
+			}
+			if err != nil || !reflect.DeepEqual(result, snapshot) {
+				t.Fatalf("result=%+v err=%v", result, err)
+			}
+		})
+	}
+}
 
 func TestComponentVersionParsing(t *testing.T) {
 	for _, tc := range []struct{ name, output, want string }{

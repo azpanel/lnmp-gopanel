@@ -3,7 +3,10 @@ package control
 import (
 	"context"
 	"errors"
+	"os/exec"
 	"reflect"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,6 +15,84 @@ import (
 )
 
 var nginx = config.Service{Name: "nginx", Manager: "init", Program: "/etc/init.d/nginx", CheckProgram: "/usr/local/nginx/sbin/nginx"}
+
+const sudoHostnameWarning = "sudo: unable to resolve host dev: Name or service not known\n"
+
+func helperResponseCommand(ctx context.Context, stdout, stderr string, exitCode int) *exec.Cmd {
+	return exec.CommandContext(ctx, "/bin/sh", "-c", `printf '%s' "$1"; printf '%s' "$2" >&2; exit "$3"`, "helper", stdout, stderr, strconv.Itoa(exitCode))
+}
+
+func TestServiceHelperResponseWithStderr(t *testing.T) {
+	for _, tc := range []struct {
+		name, stdout, stderr, wantState, wantError string
+		exitCode                                   int
+		conflict                                   bool
+	}{
+		{name: "running with sudo warning", stdout: `{"state":"running","message":"服务进程运行中","manager":"init"}`, stderr: sudoHostnameWarning, wantState: "running"},
+		{name: "stopped with sudo warning", stdout: `{"state":"stopped","message":"服务已停止"}`, stderr: sudoHostnameWarning, wantState: "stopped"},
+		{name: "failed action", stdout: `{"state":"unknown","message":"启动失败"}`, stderr: sudoHostnameWarning, exitCode: 1, wantState: "unknown", wantError: "启动失败"},
+		{name: "nonzero with running JSON", stdout: `{"state":"running","message":"操作失败"}`, stderr: sudoHostnameWarning, exitCode: 1, wantState: "running", wantError: "操作失败"},
+		{name: "management conflict", stdout: `{"state":"unmanaged","message":"管理状态异常"}`, stderr: sudoHostnameWarning, exitCode: 1, wantState: "unmanaged", wantError: "管理状态异常", conflict: true},
+		{name: "invalid stdout", stdout: "invalid JSON", stderr: sudoHostnameWarning, wantError: "服务辅助程序不可用"},
+		{name: "JSON only on stderr", stderr: `{"state":"running"}`, wantError: "服务辅助程序不可用"},
+		{name: "sudo denied", stderr: "sudo: a password is required", exitCode: 1, wantError: "服务辅助程序不可用"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			result, err := runServiceCommand(ctx, helperResponseCommand(ctx, tc.stdout, tc.stderr, tc.exitCode))
+			if result.State != tc.wantState || (err == nil) != (tc.wantError == "") {
+				t.Fatalf("result=%+v err=%v", result, err)
+			}
+			if tc.wantError != "" && !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("error=%v, want %q", err, tc.wantError)
+			}
+			if errors.Is(err, ErrManagementConflict) != tc.conflict {
+				t.Fatalf("unexpected management conflict: %v", err)
+			}
+			if tc.wantError == "" && tc.wantState == "running" && (result.Message != "服务进程运行中" || result.Manager != "init") {
+				t.Fatalf("helper response changed: %+v", result)
+			}
+		})
+	}
+}
+
+func TestCommandOutputSeparatesStreamsAndPreservesExitCode(t *testing.T) {
+	for _, exitCode := range []int{0, 7} {
+		ctx := context.Background()
+		stdout, stderr, err := runCommandOutput(ctx, helperResponseCommand(ctx, "valid stdout\n", sudoHostnameWarning, exitCode))
+		if stdout != "valid stdout" || stderr != strings.TrimSpace(sudoHostnameWarning) {
+			t.Fatalf("stdout=%q stderr=%q", stdout, stderr)
+		}
+		if exitCode == 0 {
+			if err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) || exitErr.ExitCode() != exitCode {
+				t.Fatalf("exit code lost: %v", err)
+			}
+		}
+	}
+}
+
+func TestSeparatedCommandOutputIsBounded(t *testing.T) {
+	ctx := context.Background()
+	stdout, stderr, err := runCommandOutput(ctx, helperResponseCommand(ctx, strings.Repeat("o", 32*1024), strings.Repeat("e", 32*1024), 0))
+	if err != nil || stdout != strings.Repeat("o", 16*1024) || stderr != strings.Repeat("e", 16*1024) {
+		t.Fatalf("stdout=%d stderr=%d err=%v", len(stdout), len(stderr), err)
+	}
+}
+
+func TestSeparatedCommandTimeout(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, _, err := runCommandOutput(ctx, exec.CommandContext(ctx, "/bin/sleep", "5"))
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 2*time.Second {
+		t.Fatalf("command did not terminate: %v", err)
+	}
+}
 
 func TestReloadRequiresPassingConfig(t *testing.T) {
 	for _, pass := range []bool{false, true} {
