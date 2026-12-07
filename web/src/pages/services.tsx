@@ -298,11 +298,11 @@ export function Services({
               )}
               <div className="service-message">
                 <span
-                  className={
+                  className={`service-message-icon ${
                     service.state === "running"
                       ? "text-primary"
                       : "text-muted-foreground"
-                  }
+                  }`}
                 >
                   {service.state === "running" ? (
                     <Check size={14} />
@@ -310,7 +310,9 @@ export function Services({
                     <AlertTriangle size={14} />
                   )}
                 </span>
-                {service.message || "等待状态更新"}
+                <span className="service-message-text">
+                  {service.message || "等待状态更新"}
+                </span>
               </div>
               {(service.actions.length > 0 ||
                 service.name === "nginx" ||

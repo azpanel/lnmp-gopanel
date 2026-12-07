@@ -1062,9 +1062,15 @@ a {
   line-height: 1.5;
   min-height: 39px;
 }
-.service-message svg {
-  margin-top: 1px;
+.service-message-icon {
+  display: flex;
+  align-items: center;
+  height: 1.5em;
   flex-shrink: 0;
+}
+.service-message-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .service-actions {
   display: flex;
