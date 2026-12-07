@@ -23,6 +23,7 @@ describe("installation form defaults", () => {
         default_php: 14,
         default_allocator: 1,
         architecture: "amd64",
+        glibc_version: "2.36",
         ipv4: "192.0.2.1",
         modules: [],
       },
@@ -41,13 +42,50 @@ describe("installation form defaults", () => {
     expect(form.binary).toBe(true);
     expect(form.database_password).toBe("");
     expect(form.auth_password).toBe("");
+    for (const glibc_version of [undefined, "", "2.27"]) {
+      expect(
+        initialInstallRequest({
+          ...job,
+          options: { ...job.options!, glibc_version },
+        }).binary,
+      ).toBe(false);
+    }
   });
-  it("restricts binary packages by database and architecture", () => {
-    expect(binaryAllowed(1, "amd64")).toBe(false);
-    expect(binaryAllowed(11, "arm64")).toBe(true);
-    expect(binaryAllowed(4, "arm64")).toBe(false);
-    expect(binaryAllowed(9, "386")).toBe(false);
-  });
+  it.each([
+    [11, "amd64", "2.28", true],
+    [11, "x86_64", "2.36", true],
+    [11, "arm64", "2.28", true],
+    [11, "aarch64", "2.40", true],
+    [11, "amd64", "2.27", false],
+    [11, "arm64", "2.9", false],
+    [11, "amd64", "", false],
+    [11, "amd64", "musl", false],
+    [11, "amd64", "2.28.1", false],
+    [11, "amd64", "2.28x", false],
+    [11, "amd64", "3.0", true],
+    [11, "386", "2.36", false],
+    [11, "i686", "2.36", false],
+    [11, "arm", "2.36", false],
+    [12, "amd64", "", true],
+    [13, "x86_64", "", true],
+    [12, "arm64", "2.36", false],
+    [13, "aarch64", "2.36", false],
+    [12, "386", "2.36", false],
+    [13, "i686", "2.36", false],
+    [1, "amd64", "2.36", false],
+    [9, "386", "2.36", false],
+    [8, "386", "", true],
+    [4, "arm64", "2.36", false],
+    [5, "arm64", "", true],
+    [0, "amd64", "2.36", false],
+    [14, "amd64", "2.36", false],
+    [-1, "amd64", "2.36", false],
+  ] as const)(
+    "restricts binary package %s on %s with glibc %s",
+    (db, arch, glibc, allowed) => {
+      expect(binaryAllowed(db, arch, glibc)).toBe(allowed);
+    },
+  );
 });
 
 describe("installation elapsed time", () => {

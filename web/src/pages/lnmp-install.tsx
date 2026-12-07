@@ -208,7 +208,11 @@ function InstallForm({
                     setForm((old) => ({
                       ...old,
                       database: db,
-                      binary: binaryAllowed(db, o.architecture),
+                      binary: binaryAllowed(
+                        db,
+                        o.architecture,
+                        o.glibc_version,
+                      ),
                     }));
                   }}
                   options={o.databases.map((c) => ({
@@ -219,7 +223,14 @@ function InstallForm({
               </Field>
               {form.database !== 0 && (
                 <>
-                  <Field label="数据库安装方式">
+                  <Field
+                    label="数据库安装方式"
+                    hint={
+                      form.database === 11
+                        ? "MySQL 8.4 二进制包要求 x86_64/aarch64 且 glibc ≥ 2.28"
+                        : undefined
+                    }
+                  >
                     <InstallSelect
                       value={form.binary ? "binary" : "source"}
                       disabled={disabled}
@@ -227,7 +238,11 @@ function InstallForm({
                         change("binary", value === "binary")
                       }
                       options={[
-                        ...(binaryAllowed(form.database, o.architecture)
+                        ...(binaryAllowed(
+                          form.database,
+                          o.architecture,
+                          o.glibc_version,
+                        )
                           ? [{ value: "binary", label: "通用二进制包" }]
                           : []),
                         { value: "source", label: "源码编译" },

@@ -21,6 +21,7 @@ test("installation defaults, module choices, restart recovery and polling output
   const options = {
     revision,
     architecture: "amd64",
+    glibc_version: "2.36",
     ipv4: "192.0.2.1",
     default_database: 11,
     default_php: 14,

@@ -34,6 +34,7 @@ Database_Selection PHP_Selection MemoryAllocator_Selection Default_Security_Sele
 }
 func validRequest(t *testing.T) (Request, Options) {
 	o := testOptions(t)
+	o.GlibcVersion = "2.36"
 	return Request{ID: "11111111-1111-4111-8111-111111111111", Revision: o.Revision, Database: 11, Binary: true, DatabasePassword: "Good-Pass#2026", InnoDB: true, PHP: 14, Allocator: 1, Protection: "random", IPv4: o.IPv4, Modules: []string{"vts", "geoip2", "fancyindex", "substitutions_filter"}}, o
 }
 func TestCatalogAndValidation(t *testing.T) {
@@ -81,12 +82,47 @@ func TestCatalogAndValidation(t *testing.T) {
 }
 func TestBinaryArchitecture(t *testing.T) {
 	for _, c := range []struct {
-		db   int
-		arch string
-		want bool
-	}{{11, "amd64", true}, {1, "amd64", false}, {9, "386", false}, {8, "386", true}, {11, "arm64", true}, {4, "arm64", false}, {5, "arm64", true}, {11, "arm", false}} {
-		if got := BinaryAllowed(c.db, c.arch); got != c.want {
+		db          int
+		arch, glibc string
+		want        bool
+	}{
+		{11, "amd64", "2.28", true}, {11, "x86_64", "2.36", true},
+		{11, "arm64", "2.28", true}, {11, "aarch64", "2.40", true},
+		{11, "amd64", "2.27", false}, {11, "arm64", "2.9", false},
+		{11, "amd64", "", false}, {11, "amd64", "musl", false},
+		{11, "amd64", "2.28.1", false}, {11, "amd64", "2.28x", false},
+		{11, "amd64", "3.0", true}, {11, "386", "2.36", false},
+		{11, "i686", "2.36", false}, {11, "arm", "2.36", false},
+		{12, "amd64", "", true}, {13, "x86_64", "", true},
+		{12, "arm64", "2.36", false}, {13, "aarch64", "2.36", false},
+		{12, "386", "2.36", false}, {13, "i686", "2.36", false},
+		{1, "amd64", "2.36", false}, {9, "386", "2.36", false},
+		{8, "386", "", true}, {4, "arm64", "2.36", false},
+		{5, "arm64", "", true}, {0, "amd64", "2.36", false},
+		{14, "amd64", "2.36", false}, {-1, "amd64", "2.36", false},
+	} {
+		if got := BinaryAllowed(c.db, c.arch, c.glibc); got != c.want {
 			t.Fatalf("%+v: %v", c, got)
+		}
+	}
+}
+
+func TestRejectUnsupportedBinaryInstallation(t *testing.T) {
+	for _, tc := range []struct {
+		db          int
+		arch, glibc string
+	}{
+		{11, "amd64", "2.27"}, {11, "amd64", ""},
+		{11, "386", "2.36"}, {12, "arm64", "2.36"}, {13, "386", "2.36"},
+	} {
+		r, o := validRequest(t)
+		r.Database, o.Architecture, o.GlibcVersion = tc.db, tc.arch, tc.glibc
+		if err := r.Validate(o); err == nil {
+			t.Fatalf("unsupported binary installation accepted: %+v", tc)
+		}
+		r.Binary = false
+		if err := r.Validate(o); err != nil {
+			t.Fatalf("source installation rejected: %+v: %v", tc, err)
 		}
 	}
 }

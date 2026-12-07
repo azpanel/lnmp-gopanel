@@ -5,14 +5,42 @@ package control
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/azpanel/lnmp-gopanel/internal/lnmpinstall"
 )
+
+func TestInstallGlibcVersion(t *testing.T) {
+	for _, tc := range []struct {
+		output, want string
+		err          error
+	}{
+		{"glibc 2.28\n", "2.28", nil}, {"glibc 2.36", "2.36", nil},
+		{"glibc 2.27", "2.27", nil}, {"musl 1.2.5", "", nil},
+		{"glibc 2.36\nwarning", "", nil}, {"glibc 2.28.1", "", nil},
+		{"", "", errors.New("getconf unavailable")},
+		{"glibc 2.36", "", context.DeadlineExceeded},
+	} {
+		got := installGlibcVersion(context.Background(), func(ctx context.Context, program string, args ...string) (string, error) {
+			if program != "/usr/bin/getconf" || !reflect.DeepEqual(args, []string{"GNU_LIBC_VERSION"}) {
+				t.Fatal(program, args)
+			}
+			if _, ok := ctx.Deadline(); !ok {
+				t.Fatal("missing getconf timeout")
+			}
+			return tc.output, tc.err
+		})
+		if got != tc.want {
+			t.Fatalf("output=%q: got %q, want %q", tc.output, got, tc.want)
+		}
+	}
+}
 
 func TestLNMPInstallUmaskKeepsRuntimeAccessibleAndOutputsPrivate(t *testing.T) {
 	dir := t.TempDir()

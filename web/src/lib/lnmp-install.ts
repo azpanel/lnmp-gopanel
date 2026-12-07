@@ -17,6 +17,7 @@ export interface InstallOptions {
   default_php: number;
   default_allocator: number;
   architecture: string;
+  glibc_version?: string;
   ipv4: string;
   modules: { id: InstallModule; name: string; repository: string }[];
 }
@@ -87,11 +88,21 @@ export function installElapsedSeconds(
     return null;
   return Math.max(0, Math.floor((end - start) / 1000));
 }
-export function binaryAllowed(db: number, arch: string) {
-  if (db === 0 || db === 1) return false;
+export function binaryAllowed(db: number, arch: string, glibc = "") {
+  if (!Number.isInteger(db) || db < 2 || db > 13) return false;
+  if (db === 11) {
+    if (!["amd64", "x86_64", "arm64", "aarch64"].includes(arch)) return false;
+    if (!/^\d+\.\d+$/.test(glibc)) return false;
+    const [major, minor] = glibc.split(".").map(Number);
+    return (
+      Number.isSafeInteger(major) &&
+      Number.isSafeInteger(minor) &&
+      (major > 2 || (major === 2 && minor >= 28))
+    );
+  }
   if (arch === "amd64" || arch === "x86_64") return true;
-  if (arch === "386" || arch === "i686") return db <= 8 || db >= 11;
-  return (arch === "arm64" || arch === "aarch64") && (db === 5 || db >= 11);
+  if (arch === "386" || arch === "i686") return db <= 8;
+  return (arch === "arm64" || arch === "aarch64") && db === 5;
 }
 export function initialInstallRequest(job: InstallJob): InstallRequest {
   const o = job.options!;
@@ -99,7 +110,7 @@ export function initialInstallRequest(job: InstallJob): InstallRequest {
     id: job.id,
     revision: o.revision,
     database: o.default_database,
-    binary: binaryAllowed(o.default_database, o.architecture),
+    binary: binaryAllowed(o.default_database, o.architecture, o.glibc_version),
     database_password: "",
     innodb: true,
     php: o.default_php,

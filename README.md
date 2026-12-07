@@ -426,6 +426,8 @@ Composer 检测沿用 `components snapshot` 授权，升级时使用同一源码
 
 在“LNMP 服务”或系统概览中点击“安装 LNMP”，进入 `/lnmp/install`。先从 [azpanel/lnmp2.3-offline](https://github.com/azpanel/lnmp2.3-offline) 的 `main` 分支获取最新源码到 `/root/lnmp2.3-offline`，再按实际脚本选择数据库、PHP、内存分配器与默认站点保护方式。安装页标题为“安装配置”，仅提供高于 PHP 8.1.34 的稳定版本（不含 8.1.34）；数据库密码支持安全随机生成、显示和复制。准备完成后固定该提交安装；上游选项结构不兼容时会停止并提示。
 
+MySQL 8.4 的通用二进制包仅支持 x86_64/aarch64 且要求 glibc 2.28 及以上；glibc 版本无法确认时仅提供源码编译。MariaDB 11.4/11.8 的通用二进制包仅支持 x86_64。页面选项和后端校验使用相同条件，开始安装前重新检查主机 glibc 版本。
+
 Nginx 默认勾选 VTS、GeoIP2、FancyIndex 和 Substitutions Filter，支持逐项取消。所选模块从各自仓库的默认分支拉取并记录提交，使用 `--add-module` 静态编译，FancyIndex 不会重复添加。选择 GeoIP2 时，apt 系统自动安装 `libmaxminddb0 libmaxminddb-dev mmdb-bin`；dnf/yum 系统安装 `libmaxminddb libmaxminddb-devel`。Rocky、AlmaLinux、CentOS 8 在本次命令中启用官方 PowerTools 源，9 及以后启用 CRB 源，不永久更改源配置。软件源缺包或模块编译失败会明确终止，不会跳过。MMDB 数据库、统计访问入口和模块业务配置需自行配置。
 
 安装通过独立 systemd 服务运行，关闭页面或重启面板后继续执行。页面展示阶段、安装耗时及编译输出，支持断线续传、轮询、历史日志和下载。安装耗时从后端接受“开始安装 LNMP”请求时起算，排除源码准备和填写配置时间，刷新页面后继续，安装结束后固定；尚未开始时显示提示，缺少起点的旧记录显示“安装耗时未知”。实时与历史日志自动折行，长路径及编译参数无需横向滚动，下载保留原始格式。任务状态与脱敏日志保存在 root 专属的 `/var/lib/lnmp-gopanel-install`，原始安装日志为 `/root/lnmp-install.log`。服务器重启后未完成的任务标记为中断，不自动恢复编译。成功后自动更新面板服务列表。

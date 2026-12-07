@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -36,6 +37,7 @@ type Options struct {
 	DefaultPHP       int      `json:"default_php"`
 	DefaultAllocator int      `json:"default_allocator"`
 	Architecture     string   `json:"architecture"`
+	GlibcVersion     string   `json:"glibc_version"`
 	IPv4             string   `json:"ipv4"`
 	Modules          []Module `json:"modules"`
 }
@@ -100,20 +102,33 @@ var idPattern = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9
 var revisionPattern = regexp.MustCompile(`^[a-f0-9]{40}$`)
 var passwordPattern = regexp.MustCompile(`^[a-zA-Z0-9!@#$%^&*()_+=.,:?-]{12,72}$`)
 var userPattern = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}$`)
+var glibcVersionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+$`)
 
 func ValidID(id string) bool    { return idPattern.MatchString(id) }
 func Active(status string) bool { return status == "preparing" || status == "running" }
-func BinaryAllowed(db int, arch string) bool {
-	if db == 0 || db == 1 {
+func BinaryAllowed(db int, arch, glibc string) bool {
+	if db < 2 || db > 13 {
 		return false
+	}
+	if db == 11 {
+		if arch != "amd64" && arch != "x86_64" && arch != "arm64" && arch != "aarch64" {
+			return false
+		}
+		parts := strings.Split(glibc, ".")
+		if len(parts) != 2 || !glibcVersionPattern.MatchString(glibc) {
+			return false
+		}
+		major, majorErr := strconv.Atoi(parts[0])
+		minor, minorErr := strconv.Atoi(parts[1])
+		return majorErr == nil && minorErr == nil && (major > 2 || major == 2 && minor >= 28)
 	}
 	if arch == "amd64" || arch == "x86_64" {
 		return true
 	}
 	if arch == "386" || arch == "i686" {
-		return db <= 8 || db == 11 || db == 12 || db == 13
+		return db <= 8
 	}
-	return (arch == "arm64" || arch == "aarch64") && (db == 5 || db >= 11)
+	return (arch == "arm64" || arch == "aarch64") && db == 5
 }
 func (r Request) Validate(o Options) error {
 	if !ValidID(r.ID) || !revisionPattern.MatchString(r.Revision) || r.Revision != o.Revision {
@@ -135,8 +150,8 @@ func (r Request) Validate(o Options) error {
 			return errors.New("仅支持高于 PHP 8.1.34 的稳定版本，请重新选择 PHP 版本")
 		}
 	}
-	if r.Binary && !BinaryAllowed(r.Database, o.Architecture) {
-		return errors.New("该数据库版本或服务器架构不支持二进制安装")
+	if r.Binary && !BinaryAllowed(r.Database, o.Architecture, o.GlibcVersion) {
+		return errors.New("该数据库版本、服务器架构或 glibc 版本不支持二进制安装，请选择源码编译")
 	}
 	if r.Database != 0 && !passwordPattern.MatchString(r.DatabasePassword) {
 		return errors.New("数据库密码须为 12–72 位英文字母、数字或 !@#$%^&*()_+=.,:?-，以兼容安装脚本")

@@ -211,6 +211,7 @@ func (p rootInstaller) inspect(ctx context.Context) (lnmpinstall.Snapshot, error
 		}
 	}
 	if j != nil && j.Status == "ready" && j.Options != nil {
+		j.Options.GlibcVersion = installGlibcVersion(ctx, RunCommand)
 		if err := lnmpinstall.RestrictPHP(j.Options); err != nil {
 			return lnmpinstall.Snapshot{}, err
 		}
@@ -295,6 +296,7 @@ func (p rootInstaller) start(ctx context.Context, r lnmpinstall.Request) (*lnmpi
 	if j == nil || j.ID != r.ID || j.Options == nil {
 		return nil, errors.New("安装任务不存在，请先准备源码")
 	}
+	j.Options.GlibcVersion = installGlibcVersion(ctx, RunCommand)
 	if err = r.Validate(*j.Options); err != nil {
 		return nil, err
 	}
@@ -694,9 +696,24 @@ func (p rootInstaller) prepareSource(ctx context.Context, j *lnmpinstall.Job, em
 	if err != nil {
 		return err
 	}
+	opts.GlibcVersion = installGlibcVersion(ctx, RunCommand)
 	j.Options = &opts
 	emit("源码准备完成，提交：" + rev)
 	return nil
+}
+
+func installGlibcVersion(ctx context.Context, run CommandRunner) string {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	output, err := run(ctx, "/usr/bin/getconf", "GNU_LIBC_VERSION")
+	if err != nil {
+		return ""
+	}
+	match := regexp.MustCompile(`^glibc ([0-9]+\.[0-9]+)$`).FindStringSubmatch(strings.TrimSpace(output))
+	if len(match) != 2 {
+		return ""
+	}
+	return match[1]
 }
 
 func yesNo(b bool) string {
@@ -737,6 +754,7 @@ func (p rootInstaller) install(ctx context.Context, j *lnmpinstall.Job, r lnmpin
 	if err = checkInstallPorts(r.Database != 0); err != nil {
 		return err
 	}
+	j.Options.GlibcVersion = installGlibcVersion(ctx, RunCommand)
 	if err = r.Validate(*j.Options); err != nil {
 		return err
 	}
