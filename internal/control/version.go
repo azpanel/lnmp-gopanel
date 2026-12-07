@@ -29,7 +29,7 @@ func serviceBinaries(name string) []string {
 var versionPatterns = map[string]*regexp.Regexp{
 	"nginx":   regexp.MustCompile(`nginx/([0-9]+\.[0-9]+\.[0-9]+)`),
 	"php-fpm": regexp.MustCompile(`PHP\s+([0-9]+\.[0-9]+\.[0-9]+)`),
-	"mysql":   regexp.MustCompile(`(?i)Ver\s+([0-9]+\.[0-9]+\.[0-9]+)`),
+	"mysql":   regexp.MustCompile(`(?i)Ver\s+([0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?)`),
 	"mariadb": regexp.MustCompile(`(?i)Ver\s+([0-9]+\.[0-9]+\.[0-9]+)`),
 	"redis":   regexp.MustCompile(`Redis server v=([0-9]+\.[0-9]+\.[0-9]+)`),
 }

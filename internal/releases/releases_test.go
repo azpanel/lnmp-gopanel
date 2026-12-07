@@ -67,6 +67,33 @@ func TestChangelogFailureKeepsLatestVersionAndOfficialLink(t *testing.T) {
 	}
 }
 
+func TestMySQLFourPartStableRelease(t *testing.T) {
+	f := fixtureFetcher(t, map[string]string{
+		"https://api.github.com/repos/mysql/mysql-server/git/matching-refs/tags/mysql-": `[
+			{"ref":"refs/tags/mysql-8.4.13.2"},
+			{"ref":"refs/tags/mysql-8.4.13.10"},
+			{"ref":"refs/tags/mysql-8.4.13"},
+			{"ref":"refs/tags/mysql-8.4.13.11-rc"},
+			{"ref":"refs/tags/mysql-8.4.13.12.1"},
+			{"ref":"refs/tags/mysql-cluster-99.0.0.0"}
+		]`,
+		"https://dev.mysql.com/doc/relnotes/mysql/8.4/en/news-8-4-13-10.html": `<div id="docs-body"><h2>8.4.13.10</h2><p>revision fixes</p></div>`,
+	})
+	r, err := f.Fetch(context.Background(), "mysql")
+	if err != nil || r.Version != "8.4.13.10" || r.ChangelogError != "" || !strings.Contains(r.Changelog, "revision fixes") || r.ChangelogURL != "https://dev.mysql.com/doc/relnotes/mysql/8.4/en/news-8-4-13-10.html" {
+		t.Fatalf("unexpected four-part release: %+v, %v", r, err)
+	}
+}
+
+func TestFourPartVersionsRemainMySQLSpecific(t *testing.T) {
+	f := fixtureFetcher(t, map[string]string{
+		"https://api.github.com/repos/redis/redis/releases/latest": `{"tag_name":"8.4.13.1","prerelease":false,"draft":false}`,
+	})
+	if _, err := f.Fetch(context.Background(), "redis"); err == nil {
+		t.Fatal("four-part Redis version accepted")
+	}
+}
+
 func TestRejectPrereleasesAndUntrustedSources(t *testing.T) {
 	f := fixtureFetcher(t, map[string]string{"https://api.github.com/repos/redis/redis/releases/latest": `{"tag_name":"9.0.0","prerelease":true}`})
 	if _, err := f.Fetch(context.Background(), "redis"); err == nil {

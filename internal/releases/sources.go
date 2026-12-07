@@ -17,6 +17,7 @@ import (
 const maxBody = 4 * 1024 * 1024
 
 var stableVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
+var mysqlStableVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?$`)
 var seriesVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+$`)
 var prereleaseName = regexp.MustCompile(`(?i)\b(alpha|beta|rc|preview)\b`)
 
@@ -149,7 +150,7 @@ func (f *Fetcher) FetchRange(ctx context.Context, name, scope string) (Release, 
 	if err != nil {
 		return Release{}, err
 	}
-	if !stableVersion.MatchString(release.Version) && !(name == "go" && seriesVersion.MatchString(release.Version)) {
+	if !stableVersion.MatchString(release.Version) && !(name == "mysql" && mysqlStableVersion.MatchString(release.Version)) && !(name == "go" && seriesVersion.MatchString(release.Version)) {
 		return Release{}, fmt.Errorf("未找到可识别的稳定版本")
 	}
 	release.Changelog = excerpt(release.Changelog)
@@ -333,7 +334,7 @@ func (f *Fetcher) mysql(ctx context.Context) (Release, error) {
 	r := Release{SourceURL: "https://github.com/mysql/mysql-server/tags"}
 	for _, tag := range tags {
 		version := strings.TrimPrefix(tag.Ref, "refs/tags/mysql-")
-		if stableVersion.MatchString(version) && newer(version, r.Version) {
+		if mysqlStableVersion.MatchString(version) && newer(version, r.Version) {
 			r.Version = version
 		}
 	}

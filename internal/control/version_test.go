@@ -47,6 +47,7 @@ func TestInstalledVersionParsing(t *testing.T) {
 		{"nginx", "nginx version: nginx/1.28.0", "1.28.0"},
 		{"php-fpm", "PHP 8.4.4 (fpm-fcgi) (built: Feb 2025)", "8.4.4"},
 		{"mysql", "/usr/local/mysql/bin/mysqld  Ver 8.4.3 for Linux on x86_64", "8.4.3"},
+		{"mysql", "/usr/local/mysql/bin/mysqld  Ver 8.4.13.1 for Linux on x86_64 (MySQL Community Server - GPL)", "8.4.13.1"},
 		{"mariadb", "mariadbd  Ver 11.4.5-MariaDB for linux-systemd", "11.4.5"},
 		{"redis", "Redis server v=7.4.2 sha=00000000:0 malloc=jemalloc-5.3.0 bits=64", "7.4.2"},
 		{"redis", "Usage: redis-server", ""},

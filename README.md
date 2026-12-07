@@ -426,7 +426,7 @@ Composer 检测沿用 `components snapshot` 授权，升级时使用同一源码
 
 在“LNMP 服务”或系统概览中点击“安装 LNMP”，进入 `/lnmp/install`。先从 [azpanel/lnmp2.3-offline](https://github.com/azpanel/lnmp2.3-offline) 的 `main` 分支获取最新源码到 `/root/lnmp2.3-offline`，再按实际脚本选择数据库、PHP、内存分配器与默认站点保护方式。安装页标题为“安装配置”，仅提供高于 PHP 8.1.34 的稳定版本（不含 8.1.34）；数据库密码支持安全随机生成、显示和复制。准备完成后固定该提交安装；上游选项结构不兼容时会停止并提示。
 
-MySQL 8.4 的通用二进制包仅支持 x86_64/aarch64 且要求 glibc 2.28 及以上；glibc 版本无法确认时仅提供源码编译。MariaDB 11.4/11.8 的通用二进制包仅支持 x86_64。页面选项和后端校验使用相同条件，开始安装前重新检查主机 glibc 版本。
+MySQL 8.4 的通用二进制包仅支持 x86_64/aarch64 且要求 glibc 2.28 及以上；glibc 版本无法确认时仅提供源码编译。MariaDB 11.4/11.8 的通用二进制包仅支持 x86_64。页面选项和后端校验使用相同条件，开始安装前重新检查主机 glibc 版本。服务版本读取、MySQL 最新版本查询和更新提示支持 `8.4.13.1` 这样的四段版本号。
 
 Nginx 默认勾选 VTS、GeoIP2、FancyIndex 和 Substitutions Filter，支持逐项取消。所选模块从各自仓库的默认分支拉取并记录提交，使用 `--add-module` 静态编译，FancyIndex 不会重复添加。选择 GeoIP2 时，apt 系统自动安装 `libmaxminddb0 libmaxminddb-dev mmdb-bin`；dnf/yum 系统安装 `libmaxminddb libmaxminddb-devel`。Rocky、AlmaLinux、CentOS 8 在本次命令中启用官方 PowerTools 源，9 及以后启用 CRB 源，不永久更改源配置。软件源缺包或模块编译失败会明确终止，不会跳过。MMDB 数据库、统计访问入口和模块业务配置需自行配置。
 
