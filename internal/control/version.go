@@ -15,7 +15,7 @@ func serviceBinaries(name string) []string {
 	case "nginx":
 		return []string{"/usr/local/nginx/sbin/nginx", "/usr/sbin/nginx"}
 	case "php-fpm":
-		return []string{"/usr/local/php/sbin/php-fpm", "/usr/sbin/php-fpm", "/usr/sbin/php-fpm8.5", "/usr/sbin/php-fpm8.4", "/usr/sbin/php-fpm8.3", "/usr/sbin/php-fpm8.2"}
+		return []string{"/usr/local/php/sbin/php-fpm", "/usr/sbin/php-fpm", "/usr/sbin/php-fpm8.6", "/usr/sbin/php-fpm8.5", "/usr/sbin/php-fpm8.4", "/usr/sbin/php-fpm8.3", "/usr/sbin/php-fpm8.2"}
 	case "mysql":
 		return []string{"/usr/local/mysql/bin/mysqld", "/usr/sbin/mysqld"}
 	case "mariadb":

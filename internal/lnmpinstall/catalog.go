@@ -3,6 +3,7 @@ package lnmpinstall
 import (
 	"errors"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -44,14 +45,14 @@ func ParseOptions(main, install, security, revision, arch, ip string) (Options, 
 	if !checkReads(securitySelection, map[string]bool{"PhpMyAdmin_Mode": true, "PhpMyAdmin_Auth_User": true, "PhpMyAdmin_Auth_Password": true, "confirmation": true, "Default_Server_IP": true}) {
 		return o, errProtocol
 	}
-	array := func(name string, count int) ([]Choice, bool) {
+	array := func(name string, counts ...int) ([]Choice, bool) {
 		m := regexp.MustCompile(`(?m)^` + name + `=\(([^\n]*)\)\s*$`).FindStringSubmatch(main)
 		if len(m) != 2 {
 			return nil, false
 		}
 		re := regexp.MustCompile(`'([^'\r\n]+)'`)
 		values := re.FindAllStringSubmatch(m[1], -1)
-		if len(values) != count || strings.TrimSpace(re.ReplaceAllString(m[1], "")) != "" {
+		if !slices.Contains(counts, len(values)) || strings.TrimSpace(re.ReplaceAllString(m[1], "")) != "" {
 			return nil, false
 		}
 		out := []Choice{}
@@ -64,7 +65,7 @@ func ParseOptions(main, install, security, revision, arch, ip string) (Options, 
 	if o.Databases, ok = array("DB_Info", 13); !ok {
 		return o, errProtocol
 	}
-	if o.PHP, ok = array("PHP_Info", 16); !ok {
+	if o.PHP, ok = array("PHP_Info", 16, 17); !ok {
 		return o, errProtocol
 	}
 	o.Databases = append([]Choice{{0, "不安装数据库"}}, o.Databases...)
@@ -77,7 +78,7 @@ func ParseOptions(main, install, security, revision, arch, ip string) (Options, 
 		return n
 	}
 	o.DefaultDatabase, o.DefaultPHP, o.DefaultAllocator = defaultValue("DBSelect"), defaultValue("PHPSelect"), defaultValue("SelectMalloc")
-	if o.DefaultDatabase < 0 || o.DefaultDatabase > 13 || o.DefaultPHP < 1 || o.DefaultPHP > 16 || o.DefaultAllocator < 1 || o.DefaultAllocator > 3 {
+	if o.DefaultDatabase < 0 || o.DefaultDatabase > 13 || o.DefaultPHP < 1 || o.DefaultPHP > len(o.PHP) || o.DefaultAllocator < 1 || o.DefaultAllocator > 3 {
 		return o, errProtocol
 	}
 	for _, marker := range []string{"Database_Selection", "PHP_Selection", "MemoryAllocator_Selection", "Default_Security_Selection", "LNMP_Auto", "DB_Root_Password", "InstallInnodb", "SelectMalloc"} {
